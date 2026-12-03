@@ -5,9 +5,9 @@
     ],
     "target": {
       "namespace": "android_app",
-      "package_name": "com.evenly.app.preview",
+      "package_name": "com.evenly.app",
       "sha256_cert_fingerprints": [
-        "DF:25:22:20:7C:10:48:5B:A2:BB:54:0C:07:FE:EE:F3:D2:F4:9B:E8:CA:B0:DC:30:12:7B:02:5F:DA:07:A7:51"
+        "2E:4B:74:DB:89:DE:FF:59:DF:C1:AA:D1:91:C4:F3:72:C7:FC:60:48:C8:66:F9:29:31:FE:CA:FF:DF:C6:7A:48"
       ]
     }
   }

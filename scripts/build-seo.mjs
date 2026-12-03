@@ -59,6 +59,13 @@ if(!html.includes(closing)) throw Error('Could not find the document head');
 html=html.replace('<!-- EVENLY_SECURITY -->',security).replace('<!-- EVENLY_META -->','').replace(closing,()=>meta.join('\n')+'\n'+closing)
  .replace(shell,()=>'<div id="root" tabindex="-1">'+landingHtml(true)+'</div>');
 await writeFile(file('index.html'),html);
+// Render injects the revision it actually builds. The GitHub deployment record
+// uses this marker to avoid reporting a push as live before Render serves it.
+const renderRevision=process.env.RENDER_GIT_COMMIT;
+if(renderRevision && /^[a-f0-9]{40}$/.test(renderRevision)){
+ await writeFile(file('deployment.json'),JSON.stringify({commit:renderRevision})+'\n');
+}
+
 // Invite links stay HTTPS: browsers without the Android app get this same SPA.
 // Exclude the invitation entry page from indexing and keep it out of the sitemap.
 const joinHtml=html.replace(/<meta name="robots" content="[^"]*">/,'<meta name="robots" content="noindex, follow">');

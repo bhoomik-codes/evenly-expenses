@@ -1,0 +1,58 @@
+name: Track Render production
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '27 */4 * * *'
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: track-render-production
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SITE_URL: https://evenly-expenses.onrender.com
+    steps:
+      - name: Record the verified live commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          live=''
+          tries=1
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then tries=24; fi
+          for ((i=1; i<=tries; i++)); do
+            marker="$(curl --silent --show-error --fail --max-time 5 \
+              "$SITE_URL/deployment.json?probe=$GITHUB_RUN_ID-$i" || true)"
+            live="$(jq -er '.commit | select(type=="string" and test("^[a-f0-9]{40}$"))' <<< "$marker" || true)"
+            if [[ -n "$live" && ( "$GITHUB_EVENT_NAME" != push || "$live" == "$GITHUB_SHA" ) ]]; then break; fi
+            if (( i < tries )); then sleep 10; fi
+          done
+          if [[ -z "$live" || ( "$GITHUB_EVENT_NAME" == push && "$live" != "$GITHUB_SHA" ) ]]; then
+            echo 'Render hasn’t confirmed this revision; no successful deployment will be recorded.'
+            exit 0
+          fi
+          base="repos/$GITHUB_REPOSITORY"
+          gh api "$base/commits/$live" --jq .sha | grep -Fxq "$live"
+          deployments="$(gh api -X GET "$base/deployments" -f environment=production -f per_page=1)"
+          id="$(jq -r --arg live "$live" '.[0] | select(.sha == $live) | .id // empty' <<< "$deployments")"
+          if [[ -n "$id" ]] && [[ "$(gh api -X GET "$base/deployments/$id/statuses" -f per_page=1 --jq '.[0].state // ""')" == success ]]; then
+            echo 'GitHub already shows the current Render revision.'
+            exit 0
+          fi
+          if [[ -z "$id" ]]; then
+            id="$(jq -nc --arg sha "$live" '{ref:$sha,environment:"production",production_environment:true,auto_merge:false,required_contexts:[],description:"Verified on Render"}' \
+              | gh api -X POST "$base/deployments" --input - --jq .id)"
+          fi
+          [[ "$id" =~ ^[0-9]+$ ]]
+          jq -nc --arg url "$SITE_URL/" --arg log "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{state:"success",environment:"production",environment_url:$url,log_url:$log,auto_inactive:true,description:"Live on Render"}' \
+            | gh api -X POST "$base/deployments/$id/statuses" --input - --jq .state

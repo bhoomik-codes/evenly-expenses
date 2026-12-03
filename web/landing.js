@@ -12,7 +12,7 @@ const icons = {
   send: '<path d="m3 10 18-7-7 18-4-7-7-4Zm7 4L21 3"/>',
 };
 const svg = (k, size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[k]}</svg>`;
-export const androidApk = 'https://github.com/bhoomik-codes/evenly-android/releases/download/android-preview-5/evenly-android.apk';
+export const androidApk = 'https://github.com/bhoomik-codes/evenly-android/releases/latest/download/evenly-android.apk';
 const format = n => '₹' + new Intl.NumberFormat('en-IN', {minimumFractionDigits:n%100?2:0, maximumFractionDigits:2}).format(n/100);
 const demo = {
   dinner: {title:'Friday dinner', amount:'2400', icon:'receipt'},
@@ -45,7 +45,7 @@ export function landingHtml(showDemo = true) {
             <div class="lv-android-option">
               <a class="lv-android" href="${androidApk}" aria-describedby="lv-android-note">
                 <span class="lv-android-icon">${svg('phone',22)}</span>
-                <span class="lv-android-label"><strong>Download for Android</strong><small>APK · Direct download</small></span>
+                <span class="lv-android-label"><strong>Download for Android</strong><small>Stable APK · Android 8+</small></span>
                 <span class="lv-android-download">${svg('download',18)}</span>
               </a>
               <small class="lv-android-note" id="lv-android-note">On iPhone or desktop? Use Evenly in your browser.</small>

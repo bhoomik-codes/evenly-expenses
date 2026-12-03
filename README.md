@@ -1,5 +1,7 @@
 # Evenly
 
+[Live Evenly](https://evenly-expenses.onrender.com/) · [Production deployments](https://github.com/bhoomik-codes/evenly-expenses/deployments)
+
 Mobile-first free shared expense tracker. Independent of Splitwise.
 
 - Accounts, private hosted groups, and seven-day QR and link invites.
@@ -29,6 +31,10 @@ The production build generates a Content Security Policy and no-referrer policy.
 
 ### Android download and invitation links
 
-The home page links to the specific signed Android APK that the site verifies. New invite links use `/join/?join=<code>`; `/join/` serves a browser fallback using the same account and invitations. Older links at `/?join=<code>` still work in the browser. Account confirmation and recovery remain on the browser-only root.
+The home page links to the latest stable Android APK from GitHub Releases. Preview builds are excluded. New invite links use `/join/?join=<code>`; `/join/` serves a browser fallback using the same account and invitations. Older links at `/?join=<code>` still work in the browser. Account confirmation and recovery remain on the browser-only root.
 
-When promoting a new Android APK, update the download link in `web/landing.js` and match the package ID and SHA-256 signing certificate from its GitHub Actions App Links metadata in `web/public/.well-known/assetlinks.json`. Keep the same private distribution key for seamless upgrades. Never commit a keystore or authorize a fingerprint from an unrelated build.
+The Android release workflow only publishes APKs with the pinned distribution key. Normal updates do not require a website change: the download follows the latest stable release, and the app link association stays pinned to that key in `web/public/.well-known/assetlinks.json`. Do not publish an unrelated release as the latest stable release of the Android repository. Never commit a keystore or authorize a fingerprint from an unrelated build.
+
+### Deployment history
+
+GitHub Deployments tracks the verified production revision. After a Render deploy, the workflow checks the revision served by the live site and records its production URL. If the initial check misses a slow deploy, the scheduled check or a manual run of **Track Render production** catches up.
