@@ -26,9 +26,11 @@ export function liveGroups(client, invalidate, notifyChat=()=>{}) {
     channels.set(id,state);
     channel.on('broadcast',{event:'changed'},()=>{
      if(channels.get(id)===state)invalidate(id);
-    }).on('broadcast',{event:'chat_changed'},()=>{
-     if(channels.get(id)===state)notifyChat(id);
-    }).subscribe(status=>{
+    });
+    for(const event of ['chat_changed','chat_read_changed','chat_state_changed'])channel.on('broadcast',{event},()=>{
+     if(channels.get(id)===state)notifyChat(id,event);
+    });
+    channel.subscribe(status=>{
      if(channels.get(id)!==state)return;
      state.status=status;
      if(status==='SUBSCRIBED')invalidate(id); // Also catch anything missed while reconnecting.

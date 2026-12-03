@@ -164,3 +164,16 @@ a.button{text-decoration:none}
 .sync-card{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:7px 0}
 .sync-card small{display:block}
 #undo-expense:not(:empty){padding:0 10px;background:#ecf0dc;border-radius:8px;margin-bottom:12px}
+
+.groups-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.groups-heading .section-title{margin:0}
+.group-switch{display:flex;gap:4px;background:#ecefdf;border-radius:10px;padding:3px}
+.group-switch button{border-radius:7px;padding:7px 10px;min-height:34px;font-size:.8rem}
+.group-switch button[aria-pressed="true"]{background:var(--paper);box-shadow:0 1px 4px #20331418}
+.chat-badge{display:inline-grid;place-items:center;min-width:19px;min-height:19px;padding:0 4px;border-radius:99px;background:#dce9c0;color:#284d35;font-size:.68rem;font-weight:750;font-variant-numeric:tabular-nums;vertical-align:middle;margin-inline-start:5px}
+.member-line .member-profile{text-align:left;justify-self:start;min-width:0;overflow-wrap:anywhere}
+.chat-route{height:100vh;height:100dvh;overflow:hidden;background:#f4f4e9}
+.chat-route-inner{height:100%;min-height:0}
+.chat-opening{padding:clamp(14px,5vw,52px);background:var(--paper);height:100%}
+.group-head .actions{flex-wrap:wrap}
+#rail-groups{display:grid;gap:4px}

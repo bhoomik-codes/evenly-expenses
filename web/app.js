@@ -42,11 +42,18 @@ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let session=null,demo=false,groupId=null,groups=[],details=null,demoGroups=sample(),registry=0,tab='Expenses',query='',category='',timer;
 const groupSnapshots=new Map(), feedSnapshots=new Map();
 let workspaceActivity=false,feed=[],syncTimer,syncRunning=false,syncDirty=false,foreground=0;
-let undoExpense=null,chatView=null,chatLease=0,extraTimer=null;
+let undoExpense=null,chatView=null,chatLease=0,extraTimer=null,showArchived=false;
+let unread=new Map(), unreadTimer, unreadGeneration=0, chatModule, returnChatTab='Expenses';
 const live=supabase?liveGroups(supabase,group=>{
  scheduleSync();
  if(!group||group===groupId)scheduleExtras();
-},group=>{if(tab==='Chat'&&group===groupId)scheduleExtras();}):null;
+},(group,event)=>{
+ if(event==='chat_changed'){
+  scheduleUnread();if(tab==='Chat'&&group===groupId)scheduleExtras();
+ }else if(event==='chat_read_changed'){
+  scheduleUnread();if(tab==='Chat'&&group===groupId)void chatView?.refreshState();
+ }else if(tab==='Chat'&&group===groupId)void chatView?.refreshState();
+}):null;
 const expenseQueue=createExpenseQueue({rpc,userId:()=>demo?null:session?.user?.id,online:()=>navigator.onLine!==false,onChange:()=>updateQueue()});
 function scheduleExtras(){
  if(extraTimer||!details||!session||demo||document.hidden||navigator.onLine===false)return;
@@ -56,6 +63,27 @@ function scheduleExtras(){
   if(tab==='Chat')void chatView?.refresh(details);
  },120);
 }
+function scheduleUnread(){
+ if(unreadTimer||!session||demo||document.hidden||navigator.onLine===false)return;
+ unreadTimer=setTimeout(()=>{unreadTimer=null;void refreshUnread();},130);
+}
+async function refreshUnread(){
+ const u=who(), lease=++unreadGeneration;
+ try{
+  const rows=await rpc('chat_unread');
+  if(lease!==unreadGeneration||who()!==u||demo||!Array.isArray(rows))return;
+  unread=new Map(rows.map(({group_id,count})=>[group_id,Number(count)]));
+  for(const el of $$('[data-chat-unread]')){
+   const n=unread.get(el.dataset.chatUnread)||0;el.hidden=n<1;el.textContent=n>99?'99+':String(n);
+   el.setAttribute('aria-label',n+' unread '+(n===1?'message':'messages'));
+  }
+ }catch{}
+}
+function unreadBadge(id){
+ const n=unread.get(id)||0;
+ return '<span class="chat-badge" data-chat-unread="'+h(id)+'"'+(n?'':' hidden')+' aria-label="'+n+' unread '+(n===1?'message':'messages')+'">'+(n>99?'99+':n)+'</span>';
+}
+function resetUnread(){unreadGeneration++;unread=new Map();if(unreadTimer)clearTimeout(unreadTimer);unreadTimer=null;}
 const initialQuery=new URL(location.href).searchParams;
 let sharedGroup=initialQuery.get('group'),sharedPayment=initialQuery.get('payment');
 if(!uuid.test(sharedGroup??'')||!uuid.test(sharedPayment??'')){sharedGroup=null;sharedPayment=null;}
@@ -109,16 +137,18 @@ function auth(mode='signin'){
    }
  },{submit:label,onOpen:()=>{nav('#auth-mode',()=>auth(create||recover?'signin':'signup'));nav('#forgot',()=>auth('recover'));}});
 }
-function landing(){++registry;unmountChat();undoExpense=null;demo=false;session=null;details=null;groupId=null;groups=[];feed=[];workspaceActivity=false;groupSnapshots.clear();feedSnapshots.clear();void live?.watch([]);renderLanding(root,{onStart:mode=>auth(mode),onDemo:startDemo});}
+function landing(){++registry;unmountChat();resetUnread();showArchived=false;undoExpense=null;demo=false;session=null;details=null;groupId=null;groups=[];feed=[];workspaceActivity=false;groupSnapshots.clear();feedSnapshots.clear();void live?.watch([]);renderLanding(root,{onStart:mode=>auth(mode),onDemo:startDemo});}
 function startDemo(){scrollTo(0,0);demo=true;workspaceActivity=false;feed=[];void live?.watch([]);groupId='trip';details=null;demoGroups=sample();tab='Expenses';query='';category='';void refresh();}
 async function enter(next){
  const same=session?.user?.id===next?.user?.id&&!demo;
  session=next;if(!session)return;
  demo=false;
  if(!same){groupId=null;details=null;groups=[];feed=[];workspaceActivity=false;groupSnapshots.clear();feedSnapshots.clear();tab='Expenses';query='';category='';}
- void flushQueue();
+ void flushQueue();scheduleUnread();
  if(invite){joinDialog(invite);return;}
  if(sharedGroup){await openSharedGroup();return;}
+ const routeChat=new URL(location.href).searchParams.get('chat');
+ if(uuid.test(routeChat??'')){setGroup(routeChat,'Chat');return;}
  await refresh();
 }
 async function openSharedGroup(){
@@ -167,9 +197,23 @@ async function refresh({silent=false}={}){
    if(!demo){feedSnapshots.set(groupId??'workspace',history);if(feedSnapshots.size>8)feedSnapshots.delete(feedSnapshots.keys().next().value);}
   }
   watchGroups();
-  if(!silent||!$('.app-shell'))renderApp();
+  if(!silent||!$('.app-shell,.chat-route'))renderApp();
   else if(groupChanged||detailsChanged||historyChanged)patchView({groupChanged,detailsChanged,historyChanged});
- }catch(e){if(!valid()||silent)return;renderApp();toast(msg(e));}
+ }catch(e){
+  if(!valid())return;
+  if(snapshot.groupId&&e.code==='42501'){
+   try{
+    const current=await rpc('list_groups');if(!valid())return;
+    if(!current.some(g=>g.id===snapshot.groupId)){
+     forgetGroup(snapshot.groupId);groups=current;
+     if(overlay.open)overlay.close();
+     clearChatRoute();
+     setGroup(null);toast('This group is no longer available.');return;
+    }
+   }catch{}
+  }
+  if(!silent){renderApp();toast(msg(e));}
+ }
  finally{if(!silent){foreground--;if(syncDirty)scheduleSync();}}
 }
 function setGroup(id,nextTab='Expenses'){
@@ -183,8 +227,29 @@ function openActivity(){
  groupId=null;details=null;workspaceActivity=true;feed=!demo?(feedSnapshots.get('workspace')??[]):[];
  renderApp();if(navigator.onLine!==false||demo)void refresh();
 }
-function openGroupTab(value){
+function clearChatRoute(){
+ const url=new URL(location.href);
+ if(!url.searchParams.has('chat'))return;
+ url.searchParams.delete('chat');history.replaceState(null,'',url);
+}
+function closeChat(){
+ if(history.state?.evenlyChat){history.back();return;}
+ clearChatRoute();openGroupTab(returnChatTab,false);
+}
+window.addEventListener('popstate',()=>{
+ if(!session||demo)return;
+ const id=new URL(location.href).searchParams.get('chat');
+ if(uuid.test(id??'')){
+  if(details?.id===id)openGroupTab('Chat',false);else setGroup(id,'Chat');
+ }else if(tab==='Chat'&&details)openGroupTab(returnChatTab,false);
+});
+function openGroupTab(value,writeHistory=true){
  if(!details)return;
+ if(value==='Chat'&&writeHistory){
+  returnChatTab=tab==='Chat'?'Expenses':tab;
+  const url=new URL(location.href);url.searchParams.set('chat',groupId);
+  history.pushState({evenlyChat:true},'',url);
+ }
  tab=value;
  feed=tab==='Activity'&&!demo?(feedSnapshots.get(groupId)??[]):[];
  renderApp();
@@ -192,33 +257,39 @@ function openGroupTab(value){
  if(tab==='Activity'&&(navigator.onLine!==false||demo))void refresh({silent:true});
 }
 function unmountChat(){++chatLease;chatView?.destroy();chatView=null;}
+function loadChat(){
+ return chatModule??=(import('./group-chat.js').catch(e=>{chatModule=null;throw e;}));
+}
 function mountChat(){
  const el=$('#group-chat');if(!el||demo||!details)return;
  const lease=++chatLease, g=details;
- void import('./group-chat.js').then(({mountGroupChat})=>{
+ void loadChat().then(({mountGroupChat})=>{
   if(lease!==chatLease||!el.isConnected)return;
-  chatView=mountGroupChat(el,{group:g,who:who(),rpc,supabase});
- }).catch(()=>{if(el.isConnected)el.textContent='Chat could not open. Try again when connected.';});
+  chatView=mountGroupChat(el,{group:g,who:who(),rpc,supabase,onBack:closeChat,onProfile:id=>void memberProfile(g.id,id),onRead:scheduleUnread});
+ }).catch(()=>{if(el.isConnected){el.innerHTML='<p class="notice">Chat could not open. Reconnect, then try again.</p><button id="chat-load-back" class="button ghost">Back to group</button>';nav('#chat-load-back',closeChat);}});
+}
+function railGroups(){
+ return groups.filter(g=>!g.archived).map(g=>'<button class="rail-item '+(g.id===groupId?'active':'')+'" data-group="'+h(g.id)+'"><span class="rail-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><span>'+h(g.name)+'</span>'+unreadBadge(g.id)+'</button>').join('');
 }
 function navRail(){return '<aside class="rail"><button id="overview" class="brand link" aria-label="Evenly overview">'+brand+'</button><div class="rail-title">WORKSPACE</div>'+
  '<button class="rail-item '+(!groupId&&!workspaceActivity?'active':'')+'" data-group="">'+icon('wallet')+' Overview</button><button id="workspace-activity" class="rail-item '+(workspaceActivity?'active':'')+'">'+icon('clock')+' Activity</button>'+(!demo?'<button id="upi-profile" class="rail-item">'+icon('wallet')+' Profile & UPI</button>':'')+'<div class="rail-title rail-groups">YOUR GROUPS <button id="rail-add" class="icon-btn" aria-label="Create group">'+icon('plus',16)+'</button></div>'+
- groups.map(g=>'<button class="rail-item '+(g.id===groupId?'active':'')+'" data-group="'+h(g.id)+'"><span class="rail-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><span>'+h(g.name)+'</span></button>').join('')+
+ '<div id="rail-groups">'+railGroups()+'</div>'+
  '<div class="rail-foot"><span class="person-avatar">'+h(name().slice(0,1).toUpperCase())+'</span><div><strong>'+h(name())+'</strong><button class="link" id="signout">'+(demo?'Exit demo':'Sign out')+'</button></div></div></aside>';}
 function overview(){
- const summary={};
+ const summary={}, shown=groups.filter(g=>!!g.archived===showArchived);
  for(const g of groups){const s=summary[g.currency]??={plus:0,minus:0};if(g.balance>=0)s.plus+=Number(g.balance);else s.minus-=Number(g.balance);}
  const lines=(k)=>Object.entries(summary).map(([c,a])=>'<strong>'+money(a[k],c)+'</strong>').join('')||'<strong>—</strong>';
  return '<div class="workspace-head"><div><h1>Overview<span>.</span></h1><p>Every shared expense, in one place.</p></div><div class="actions"><button id="join" class="button ghost">'+icon('invite')+' Join group</button><button id="new-group" class="button primary">'+icon('plus')+' New group</button></div></div>'+
  '<div class="stats" id="overview-stats"><article><p>You are owed</p><div class="positive">'+lines('plus')+'</div></article><article><p>You owe</p><div class="negative">'+lines('minus')+'</div></article><article><p>Groups</p><div><strong>'+groups.length+'</strong></div></article></div>'+
- '<h2 class="section-title">Your groups</h2><div class="group-grid" id="overview-groups">'+(groups.length?groups.map(g=>'<button class="group-tile" data-group="'+h(g.id)+'"><span class="group-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><div><strong>'+h(g.name)+'</strong><small>'+h(g.kind)+' · '+g.member_count+' '+(g.member_count===1?'member':'members')+' · '+h(g.currency)+'</small></div><span class="tile-balance '+(g.balance>=0?'positive':'negative')+'">'+(g.balance?money(Math.abs(g.balance),g.currency):'Settled')+'<small>'+(g.balance>0?'you get back':g.balance<0?'you owe':'')+'</small></span>'+icon('arrow')+'</button>').join(''):'<div class="empty"><span class="group-symbol">'+icon("group")+'</span><h3>Make room for your first group.</h3><p>Create a group for a trip, a flat, or a night out. Share the invite link with the people you’re splitting with.</p></div>')+'</div>';
+ '<div class="groups-heading"><h2 class="section-title">Your groups</h2>'+(!demo?'<nav class="group-switch" aria-label="Group lists"><button type="button" class="link" id="show-active" aria-pressed="'+String(!showArchived)+'">Active</button><button type="button" class="link" id="show-archived" aria-pressed="'+String(showArchived)+'">Archived</button></nav>':'')+'</div><div class="group-grid" id="overview-groups">'+(shown.length?shown.map(g=>'<button class="group-tile" data-group="'+h(g.id)+'"><span class="group-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><div><strong>'+h(g.name)+'</strong>'+unreadBadge(g.id)+'<small>'+h(g.kind)+' · '+g.member_count+' '+(g.member_count===1?'member':'members')+' · '+h(g.currency)+'</small></div><span class="tile-balance '+(g.balance>=0?'positive':'negative')+'">'+(g.balance?money(Math.abs(g.balance),g.currency):'Settled')+'<small>'+(g.balance>0?'you get back':g.balance<0?'you owe':'')+'</small></span>'+icon('arrow')+'</button>').join(''):showArchived?'<div class="empty"><h3>No archived groups</h3><p>Groups you archive stay here. Your balances remain part of your overview.</p></div>':'<div class="empty"><span class="group-symbol">'+icon("group")+'</span><h3>Make room for your first group.</h3><p>Create a group for a trip, a flat, or a night out. Share the invite link with the people you’re splitting with.</p></div>')+'</div>';
 }
 function detail(){
  const g=details, net=balances(g.members,g.entries), own=net[who()]??0, total=g.entries.filter(e=>e.kind==='expense').reduce((a,e)=>a+Number(e.amount),0);
  const refreshBtn='<button id="refresh" class="button ghost" aria-label="Refresh group">'+icon('reload')+'</button>';
  const inviteBtn=g.owner===who()?'<button id="invite" class="button ghost">'+icon('invite')+' Invite</button>':'';
- return '<button class="link back-link" id="back">'+icon('back',15)+' All groups</button><div class="workspace-head group-head"><div><h1>'+h(g.name)+'<span>.</span></h1><p id="group-meta">'+h(g.kind)+' / '+h(g.currency)+' / '+g.members.length+' '+(g.members.length===1?'member':'members')+' <span aria-hidden="true">·</span> '+g.entries.filter(e=>e.kind==='expense').length+' '+(g.entries.filter(e=>e.kind==='expense').length===1?'expense':'expenses')+'</p></div><div class="actions">'+refreshBtn+inviteBtn+'<button id="add-expense" class="button primary">'+icon('plus')+' Add expense</button></div></div>'+
+ return '<button class="link back-link" id="back">'+icon('back',15)+' All groups</button><div class="workspace-head group-head"><div><h1>'+h(g.name)+'<span>.</span></h1><p id="group-meta">'+h(g.kind)+' / '+h(g.currency)+' / '+g.members.length+' '+(g.members.length===1?'member':'members')+' <span aria-hidden="true">·</span> '+g.entries.filter(e=>e.kind==='expense').length+' '+(g.entries.filter(e=>e.kind==='expense').length===1?'expense':'expenses')+'</p></div><div class="actions">'+refreshBtn+inviteBtn+(!demo?'<button id="group-settings" class="button ghost" aria-label="Group settings">Settings</button>':'')+'<button id="add-expense" class="button primary">'+icon('plus')+' Add expense</button></div></div>'+
  '<div class="stats"><article class="balance-card" id="own-balance"><p>Your balance</p><div class="'+(own<0?'negative':'positive')+'"><strong>'+money(Math.abs(own),g.currency)+'</strong></div><small>'+(own===0?'All settled':own>0?'You are owed':'You owe')+'</small></article><article id="group-spending"><p>Group spending</p><div><strong>'+money(total,g.currency)+'</strong></div><small>Payments excluded</small></article><article class="shortcuts"><p>Quick actions</p><button class="link" id="settle">'+icon('wallet')+' Record payment</button><button class="link" id="export">'+icon('download')+' Export CSV</button></article></div>'+
- '<nav aria-label="Group details" class="tabs">'+(demo?['Expenses','Balances','Members','Activity']:['Expenses','Chat','Payments','Balances','Members','Activity']).map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'active':'')+'" aria-current="'+(t===tab?'page':'false')+'">'+t+'</button>').join('')+'</nav>'+
+ '<nav aria-label="Group details" class="tabs">'+(demo?['Expenses','Balances','Members','Activity']:['Expenses','Chat','Payments','Balances','Members','Activity']).map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'active':'')+'" aria-current="'+(t===tab?'page':'false')+'">'+t+(t==='Chat'?unreadBadge(g.id):'')+'</button>').join('')+'</nav>'+
  '<div id="tab-content">'+(tab==='Expenses'?activityPanel(g):tab==='Activity'?historyPanel():tab==='Balances'?balancePanel(g,net):tab==='Payments'?paymentsPanel(g):tab==='Chat'?'<div id="group-chat" role="region" aria-label="Group chat">Opening group chat…</div>':membersPanel(g))+'</div>';
 }
 const memberName=(g,id)=>g.members.find(x=>x.id===id)?.name??'Member';
@@ -240,7 +311,11 @@ function balancePanel(g,net){
  (suggestions.length?suggestions.map((s,i)=>'<div class="suggest"><span><strong>'+h(memberName(g,s.from))+'</strong> → '+h(memberName(g,s.to))+'<small>'+money(s.amount,g.currency)+'</small></span>'+((s.from===who()||g.owner===who())?'<button class="button ghost small" data-settle="'+i+'">Record</button>':'')+'</div>').join(''):'<p class="notice">Everything is settled.</p>')+'</section></div>';
 }
 function membersPanel(g){
- return '<div class="member-box"><p class="helper">Only group members can view this ledger.</p>'+g.members.map((m,i)=>'<div class="member-line"><span class="person-avatar tone-'+i%4+'">'+h(m.name[0].toUpperCase())+'</span><strong>'+h(m.name)+(m.id===who()?' <small>(you)</small>':'')+'</strong><span>'+ (m.id===g.owner?'Owner':'Member')+'</span></div>').join('')+'</div>';
+ return '<div class="member-box"><p class="helper">Only group members can view this ledger. Open a member’s profile for their shared UPI QR.</p>'+g.members.map((m,i)=>'<div class="member-line"><span class="person-avatar tone-'+i%4+'">'+h(m.name[0].toUpperCase())+'</span>'+
+  (demo?'<strong>'+h(m.name)+'</strong>':'<button class="link member-profile" type="button" data-member-profile="'+h(m.id)+'">'+h(m.name)+(m.id===who()?' (you)':'')+'</button>')+'<span>'+(m.id===g.owner?'Owner':'Member')+'</span></div>').join('')+'</div>';
+}
+function bindMemberProfiles(){
+ for(const b of $$('[data-member-profile]'))b.onclick=()=>void memberProfile(groupId,b.dataset.memberProfile);
 }
 const actionLabels={
  group_created:['created the group','group'],member_joined:['joined the group','group'],
@@ -282,6 +357,8 @@ function patchView({groupChanged,detailsChanged,historyChanged}){
   if(tab==='Balances'||tab==='Members'){patch('#tab-content','data-settle');if(tab==='Balances')bindSettlements();}
   if(tab==='Chat')scheduleExtras();
  }
+ if(detailsChanged&&details&&tab==='Members')bindMemberProfiles();
+ if(groupChanged){const rail=$('#rail-groups');if(rail&&rail.innerHTML!==railGroups()){rail.innerHTML=railGroups();bindGroupButtons(rail);}}
  if(!details&&!workspaceActivity&&groupChanged){patch('#overview-stats');patch('#overview-groups','data-group');bindGroupButtons($('.group-grid'));}
  if(historyChanged)patch('#history-rows');
 }
@@ -297,11 +374,23 @@ function mobileNav(){
 }
 function renderApp(){
  unmountChat();
+ if(tab==='Chat'&&details&&!demo){
+  root.innerHTML='<main class="chat-route"><div id="group-chat" class="chat-route-inner" aria-label="Group chat"><div class="chat-opening"><button id="chat-load-back" class="button ghost">'+icon('back')+' Back to group</button><h1>'+h(details.name)+'</h1><p role="status">Opening chat…</p></div></div></main>';
+  nav('#chat-load-back',closeChat);mountChat();
+  return;
+ }
  root.innerHTML='<div class="app-shell">'+navRail()+'<div class="app-main"><div class="mobile-bar"><button class="icon-btn" id="mobile-menu" aria-label="Toggle groups" aria-expanded="false">'+icon('menu')+'</button><span class="brand">'+brand+'</span></div>'+
  (demo?'<div class="demo-banner"><strong>Demo mode</strong> Sample data stays in this tab. <button class="link" id="demo-exit">Exit demo '+icon('arrow',14)+'</button></div>':'')+(!demo?'<p class="connection-status" id="connection-status" role="status" hidden>Offline. Showing your last loaded data.</p>':'')+'<div class="workspace"><div id="queued-expenses"></div><div id="undo-expense"></div>'+workspaceHTML()+'</div>'+mobileNav()+'</div></div>';
  updateConnection();bindGroupButtons(root);updateQueue();updateUndo();
  nav('#upi-profile',()=>void profileDialog());
- if(tab==='Chat')mountChat();
+ nav('#group-settings',groupSettings);
+ nav('#show-active',()=>overviewScope(false));nav('#show-archived',()=>overviewScope(true));
+ bindMemberProfiles();
+ const chatButton=$('[data-tab=Chat]');
+ if(chatButton){
+  const warm=()=>{if(!navigator.connection?.saveData&&navigator.onLine!==false)void loadChat().catch(()=>{});};
+  chatButton.addEventListener('pointerenter',warm,{once:true});chatButton.addEventListener('focus',warm,{once:true});
+ }
  if(tab==='Payments')void refreshPayments();
  nav('#mobile-overview',()=>setGroup(null));nav('#mobile-activity',openActivity);nav('#mobile-add',()=>details?entryDialog():groupDialog());
  for(const b of $$('[data-tab]'))b.onclick=()=>openGroupTab(b.dataset.tab);
@@ -320,6 +409,44 @@ function renderApp(){
  }
  if(details&&tab==='Balances')bindSettlements();
 }
+function isArchived(group){return !!groups.find(g=>g.id===group)?.archived;}
+function overviewScope(value){
+ showArchived=value;renderApp();$('#'+(value?'show-archived':'show-active'))?.focus({preventScroll:true});
+}
+function groupSettings(){
+ const g=details;if(!g||demo)return;
+ const archived=isArchived(g.id);
+ pop('Group settings','<p class="helper">'+h(g.name)+'</p><button type="button" id="archive-group" class="button ghost">'+(archived?'Unarchive for me':'Archive for me')+'</button>'+
+ '<p class="helper">Archiving only changes your group list. Other members and group balances are unaffected.</p>'+
+ (g.owner===who()?'<button type="button" id="delete-group" class="button ghost destructive">Delete group for everyone</button>':''),null,
+ {close:'Done',onOpen:()=>{
+  nav('#archive-group',async e=>{
+   const button=e.currentTarget;button.disabled=true;
+   try{
+    await rpc('set_group_archive',{group_id:g.id,archived:!archived});
+    groups=groups.map(row=>row.id===g.id?{...row,archived:!archived}:row);
+    overlay.close();showArchived=false;setGroup(null);
+    toast(archived?'Group moved back to Active.':'Group archived for you.');
+   }catch(e){$('.error',overlay).textContent=msg(e);}finally{button.disabled=false;}
+  });
+  nav('#delete-group',()=>deleteGroup(g));
+ }});
+}
+function deleteGroup(g){
+ pop('Delete this group for everyone?','<p class="helper">Everyone will lose access to this group, its balances, expenses, chat, and files. The invite will stop working. Export any records you need before deleting.</p>'+
+ '<label>Type the group name to confirm<input name="confirm" required autocomplete="off" autocapitalize="off" placeholder="'+h(g.name)+'"></label>',
+ async f=>{
+  if(f.get('confirm')!==g.name)throw Error('Enter the exact group name to confirm.');
+  await rpc('delete_group',{group_id:g.id,confirm_name:g.name});
+  if(overlay.open)overlay.close();forgetGroup(g.id);showArchived=false;setGroup(null);toast('Group deleted for everyone.');
+ },{submit:'Delete group',close:'Keep group'});
+}
+function forgetGroup(id){
+ groups=groups.filter(g=>g.id!==id);groupSnapshots.delete(id);feedSnapshots.delete(id);feedSnapshots.delete('workspace');unread.delete(id);
+ if(sharedGroup===id){sharedGroup=null;sharedPayment=null;}
+ if(undoExpense?.group===id)undoExpense=null;
+}
+
 function groupDialog(){
  pop('New group','<p class="helper">Set the currency once for this group. Amounts won’t be converted between currencies.</p><label>Group name<input name="title" maxlength="80" required placeholder="e.g. Goa weekend"></label><div class="form-row"><label>Type<select name="type">'+opts(groupKinds,'Trip')+'</select></label><label>Currency<select name="currency">'+opts(currencies,'INR')+'</select></label></div>',
  async f=>{
@@ -438,16 +565,27 @@ function drawUPI(uri,filename){
 }
 async function profileDialog(){
  try{
-  const {upi_id}=await rpc('upi_profile');
-  pop('Profile · UPI','<p class="helper">Save your own UPI ID to receive repayments. It is shown to someone paying you for a shared expense, not to the whole group.</p>'+
+  const {upi_id,share_upi}=await rpc('upi_profile');
+  pop('Profile · UPI','<p class="helper">Save your own UPI ID to receive repayments. For expense-specific requests it is visible to the people paying and receiving. The option below also lets other members of your groups see your profile QR.</p>'+
    '<label>UPI ID<input name="upi" autocomplete="off" spellcheck="false" maxlength="193" value="'+h(upi_id)+'" placeholder="you@bank"></label>'+
-   '<p class="helper">Leave it blank and save to remove your UPI ID.</p>'+(upi_id?'<button class="button ghost" id="profile-qr" type="button">View my UPI QR</button>':''),
-   async f=>{const value=f.get('upi').trim();if(value)upiPaymentURI(value,name());await rpc('save_upi_profile',{upi_id:value||null});overlay.close();toast(value?'UPI ID saved.':'UPI ID removed.');},
+   '<label class="checkbox"><input type="checkbox" name="share_upi"'+(share_upi?' checked':'')+'><span>Show my UPI QR to members of my groups</span></label><p class="helper">Sharing is off by default. Leave the ID blank to remove it.</p>'+(upi_id?'<button class="button ghost" id="profile-qr" type="button">View my UPI QR</button>':''),
+   async f=>{const value=f.get('upi').trim();if(value)upiPaymentURI(value,name());await rpc('save_group_upi_profile',{upi_id:value||null,share_upi:!!value&&f.get('share_upi')==='on'});overlay.close();toast(value?'UPI ID saved.':'UPI ID removed.');},
    {submit:'Save UPI ID',onOpen:()=>nav('#profile-qr',()=>{
     const uri=upiPaymentURI(upi_id,name());
     pop('My UPI QR','<p class="helper">'+h(upi_id)+'</p>'+qrBox()+'<p class="helper">This QR has no fixed amount and is not proof of a payment.</p>',null,
      {close:'Done',onOpen:()=>drawUPI(uri,'evenly-upi-profile.png')});
    })});
+ }catch(e){toast(msg(e));}
+}
+async function memberProfile(gid,memberId){
+ if(!gid||!uuid.test(memberId??''))return;
+ const active=who();
+ try{
+  const {display_name,upi_id}=await rpc('member_payment_profile',{group_id:gid,member_id:memberId});
+  if(who()!==active||groupId!==gid)return;
+  const uri=upi_id?upiPaymentURI(upi_id,display_name):null;
+  pop(display_name+' · Profile',uri?'<p class="helper">'+h(upi_id)+'</p>'+qrBox()+'<a class="button ghost" href="'+h(uri)+'">Open a UPI app</a><p class="helper">Enter the amount in your UPI app. This QR does not mark an Evenly expense paid.</p>':'<p class="notice">This member has not shared a UPI QR with the group.</p>',
+   null,{close:'Done',onOpen:()=>{if(uri)drawUPI(uri,'evenly-member-upi.png');}});
  }catch(e){toast(msg(e));}
 }
 function canPayShare(entry,g){
@@ -637,12 +775,12 @@ async function init(){
  if(data?.session){if(p.has('reset')){session=data.session;auth('reset');}else await enter(data.session);}
  else if(invite||sharedGroup)auth();
 }
-document.addEventListener('visibilitychange',()=>{scheduleSync();scheduleExtras();if(!document.hidden)void flushQueue();});
+document.addEventListener('visibilitychange',()=>{scheduleSync();scheduleExtras();scheduleUnread();if(!document.hidden)void flushQueue();});
 window.addEventListener('offline',updateConnection);
 window.addEventListener('storage',e=>{if(!e.key||e.key.startsWith('evenly:expense-queue:'))updateQueue();});
-window.addEventListener('online',()=>{updateConnection();scheduleSync();scheduleExtras();void flushQueue();});
+window.addEventListener('online',()=>{updateConnection();scheduleSync();scheduleExtras();scheduleUnread();void flushQueue();});
 setInterval(()=>{if(live?.needsCatchup())scheduleSync();},20000);
 // Heal a missed broadcast even if the tab still believes its socket is healthy.
-setInterval(()=>{scheduleSync();scheduleExtras();},180000);
+setInterval(()=>{scheduleSync();scheduleExtras();scheduleUnread();},180000);
 setInterval(()=>{if(!document.hidden){if(details&&(tab==='Chat'||tab==='Payments')&&live?.needsCatchup())scheduleExtras();void flushQueue();}},20000);
 void init();

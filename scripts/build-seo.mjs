@@ -1,4 +1,5 @@
 import {readFile,writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import { landingHtml } from '../web/landing.js';
 
 const f = new URL('../dist/',import.meta.url);
@@ -18,6 +19,7 @@ if (!origin && process.env.RENDER==='true') throw Error('Render did not supply a
 const url=origin ? origin+'/' : null;
 const image=origin ? origin+'/social-card.jpg' : null;
 const meta=[];
+let schemaHash='';
 const add=(kind,key,value)=>meta.push('<meta '+kind+'="'+clean(key)+'" content="'+clean(value)+'">');
 if(url){
  meta.push('<link rel="canonical" href="'+clean(url)+'">');
@@ -29,14 +31,32 @@ if(url){
  add('name','twitter:image:alt','Evenly. Good times. Fair shares.');
  const json={'@context':'https://schema.org','@type':'WebApplication',name:'Evenly',url,description:desc,image,applicationCategory:'FinanceApplication',
   operatingSystem:'Any modern web browser',isAccessibleForFree:true,offers:{'@type':'Offer',price:'0',priceCurrency:'INR'}};
- meta.push('<script type="application/ld+json">'+JSON.stringify(json).replaceAll('<','\\u003c')+'</script>');
+ const schema=JSON.stringify(json).replaceAll('<','\\u003c');
+ schemaHash=" 'sha256-"+createHash('sha256').update(schema).digest('base64')+"'";
+ meta.push('<script type="application/ld+json">'+schema+'</script>');
 }else add('name','robots','noindex, nofollow');
+// Static-only deployments cannot set frame-ancestors through HTML; the
+// HTTP response header belongs on the host (see render.yaml and README.md).
+let security='';
+if(origin){
+ let endpoints='';
+ if(process.env.VITE_SUPABASE_URL){
+  const backend=new URL(process.env.VITE_SUPABASE_URL);
+  if(backend.protocol!=='https:'||backend.username||backend.password||backend.pathname!=='/'||backend.search||backend.hash)
+   throw Error('VITE_SUPABASE_URL must be a bare HTTPS origin.');
+  endpoints=' '+backend.origin+' wss://'+backend.host;
+ }
+ const policy=["default-src 'self'","script-src 'self'"+schemaHash,"style-src 'self'","img-src 'self' blob: data:",
+  "media-src 'self'","connect-src 'self'"+endpoints,"object-src 'none'","base-uri 'none'","form-action 'self'","frame-src 'none'",
+  "font-src 'self'","worker-src 'none'"].join('; ');
+ security='<meta http-equiv="Content-Security-Policy" content="'+clean(policy)+'">';
+}
 let html=await readFile(file('index.html'),'utf8');
 const shell=/<div id="root" tabindex="-1"><\/div>/;
 if(!shell.test(html)) throw Error('Landing mount point was missing from the production HTML');
 const closing='</head>';
 if(!html.includes(closing)) throw Error('Could not find the document head');
-html=html.replace('<!-- EVENLY_META -->','').replace(closing,()=>meta.join('\n')+'\n'+closing)
+html=html.replace('<!-- EVENLY_SECURITY -->',security).replace('<!-- EVENLY_META -->','').replace(closing,()=>meta.join('\n')+'\n'+closing)
  .replace(shell,()=>'<div id="root" tabindex="-1">'+landingHtml(true)+'</div>');
 await writeFile(file('index.html'),html);
 await writeFile(file('robots.txt'),url?'User-agent: *\nAllow: /\nSitemap: '+origin+'/sitemap.xml\n':'User-agent: *\nDisallow: /\n');

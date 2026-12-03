@@ -16,7 +16,7 @@ const demo = {
   ride: {title:'Airport ride', amount:'1260', icon:'send'},
   groceries: {title:'House groceries', amount:'1875', icon:'group'},
 };
-const coinLayer = (kind, label) => `<div class="lv-coin lv-coin--${kind}">${Array.from({length:15},(_,i)=>`<span class="lv-coin-edge" style="--layer:${i}"></span>`).join('')}<span class="lv-coin-face">${label}</span></div>`;
+const coinLayer = (kind, label) => `<div class="lv-coin lv-coin--${kind}">${Array.from({length:15},()=>`<span class="lv-coin-edge"></span>`).join('')}<span class="lv-coin-face">${label}</span></div>`;
 
 export function landingHtml(showDemo = true) {
   return `
