@@ -1,0 +1,2 @@
+# Evenly design notes
+The ledger borrows the clarity of a well-kept paper receipt: warm paper (#f8f7f0), ink (#1c2b23), forest (#24513d), citrus (#e2ef8c), thin warm rules (#dcded2), and tabular numerals. Editorial landing typography and 3D coins introduce the brand; the signed-in ledger is quieter, with consistent line icons and explicit settle/save actions. No decorative animation in bookkeeping states. Show real app screens in the walkthrough; sample transactions stay clearly labeled.

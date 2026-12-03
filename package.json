@@ -1,0 +1,21 @@
+{
+  "name": "evenly-expenses",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test",
+    "dev": "vite web --host 127.0.0.1",
+    "build": "vite build web --outDir ../dist --emptyOutDir && node scripts/build-seo.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.0"
+  },
+  "devDependencies": {
+    "vite": "7.3.1"
+  }
+}
