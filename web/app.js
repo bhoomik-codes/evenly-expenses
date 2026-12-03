@@ -38,6 +38,7 @@ const groupIcon={Trip:'trip',Home:'home',Couple:'heart',Friends:'group',Other:'d
 const categoryIcon={Food:'food',Transport:'car',Stay:'home',Shopping:'bag',Bills:'receipt',Entertainment:'spark',Other:'diamond',Settlement:'exchange'};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let session=null,demo=false,groupId=null,groups=[],details=null,demoGroups=sample(),registry=0,tab='Expenses',query='',category='',timer;
+const groupSnapshots=new Map(), feedSnapshots=new Map();
 let workspaceActivity=false,feed=[],syncTimer,syncRunning=false,syncDirty=false,foreground=0;
 const live=supabase?liveGroups(supabase,scheduleSync):null;
 let invite=new URL(location.href).searchParams.get('join');
@@ -48,7 +49,7 @@ const dateToday=()=>{let d=new Date(),m=String(d.getMonth()+1).padStart(2,'0'),d
 const opts=(a,v)=>a.map(o=>'<option'+(o===v?' selected':'')+'>'+h(o)+'</option>').join('');
 const memberOpts=(a,v)=>a.map(m=>'<option value="'+h(m.id)+'"'+(m.id===v?' selected':'')+'>'+h(m.name)+(m.id===who()&&m.name!=='You'?' (you)':'')+'</option>').join('');
 const fmtDate=d=>new Intl.DateTimeFormat('en',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(d+'T00:00:00Z'));
-const msg=e=>/fetch|network/i.test(e.message)?'Couldn’t connect. Check your connection and try again.':e.message;
+const msg=e=>navigator.onLine===false?'You’re offline. Reconnect and try again.':/fetch|network/i.test(e.message)?'Couldn’t connect. Check your connection and try again.':e.message;
 function toast(text){clearTimeout(timer);status.textContent=text;status.classList.add('visible');timer=setTimeout(()=>status.classList.remove('visible'),4200);}
 function nav(btn,fn){const e=$(btn);if(e)e.addEventListener('click',fn);}
 function pop(title,inside,onSubmit,{wide=false,submit='Save',close='Cancel',onOpen}={}){
@@ -90,13 +91,13 @@ function auth(mode='signin'){
    }
  },{submit:label,onOpen:()=>{nav('#auth-mode',()=>auth(create||recover?'signin':'signup'));nav('#forgot',()=>auth('recover'));}});
 }
-function landing(){++registry;demo=false;session=null;details=null;groupId=null;groups=[];feed=[];workspaceActivity=false;void live?.watch([]);renderLanding(root,{onStart:mode=>auth(mode),onDemo:startDemo});}
+function landing(){++registry;demo=false;session=null;details=null;groupId=null;groups=[];feed=[];workspaceActivity=false;groupSnapshots.clear();feedSnapshots.clear();void live?.watch([]);renderLanding(root,{onStart:mode=>auth(mode),onDemo:startDemo});}
 function startDemo(){scrollTo(0,0);demo=true;workspaceActivity=false;feed=[];void live?.watch([]);groupId='trip';details=null;demoGroups=sample();tab='Expenses';query='';category='';void refresh();}
 async function enter(next){
  const same=session?.user?.id===next?.user?.id&&!demo;
  session=next;if(!session)return;
  demo=false;
- if(!same){groupId=null;details=null;groups=[];feed=[];workspaceActivity=false;tab='Expenses';query='';category='';}
+ if(!same){groupId=null;details=null;groups=[];feed=[];workspaceActivity=false;groupSnapshots.clear();feedSnapshots.clear();tab='Expenses';query='';category='';}
  if(invite){joinDialog(invite);return;}
  await refresh();
 }
@@ -106,10 +107,10 @@ function watchGroups(){
  void live.watch(groupId?[groupId,...ids.filter(id=>id!==groupId)]:ids);
 }
 function scheduleSync(){
- if(demo||!session||document.hidden)return;
+ if(demo||!session||document.hidden||navigator.onLine===false)return;
  syncDirty=true;
  if(!syncRunning&&!syncTimer&&!foreground)syncTimer=setTimeout(async()=>{
-  syncTimer=null;if(foreground||document.hidden)return;
+  syncTimer=null;if(foreground||document.hidden||navigator.onLine===false)return;
   syncRunning=true;syncDirty=false;
   try{await refresh({silent:true});}finally{syncRunning=false;if(syncDirty)scheduleSync();}
  },90);
@@ -132,15 +133,29 @@ async function refresh({silent=false}={}){
   const groupChanged=JSON.stringify(groups)!==JSON.stringify(all);
   const detailsChanged=JSON.stringify(details)!==JSON.stringify(item);
   const historyChanged=history!==null&&JSON.stringify(feed)!==JSON.stringify(history);
-  groups=all;details=item;if(history!==null)feed=history;
+  groups=all;details=item;
+  if(!demo&&item){groupSnapshots.set(item.id,item);if(groupSnapshots.size>8)groupSnapshots.delete(groupSnapshots.keys().next().value);}
+  if(history!==null){
+   feed=history;
+   if(!demo){feedSnapshots.set(groupId??'workspace',history);if(feedSnapshots.size>8)feedSnapshots.delete(feedSnapshots.keys().next().value);}
+  }
   watchGroups();
   if(!silent||!$('.app-shell'))renderApp();
   else if(groupChanged||detailsChanged||historyChanged)patchView({groupChanged,detailsChanged,historyChanged});
  }catch(e){if(!valid()||silent)return;renderApp();toast(msg(e));}
  finally{if(!silent){foreground--;if(syncDirty)scheduleSync();}}
 }
-function setGroup(id){groupId=id;details=null;workspaceActivity=false;tab='Expenses';query='';category='';feed=[];void refresh();}
-function openActivity(){groupId=null;details=null;workspaceActivity=true;feed=[];renderApp();void refresh();}
+function setGroup(id){
+ const cached=!demo&&groupSnapshots.get(id);
+ if(!demo&&id&&!cached&&navigator.onLine===false){toast('This group hasn’t loaded yet. Reconnect to open it.');return;}
+ groupId=id;details=cached||null;workspaceActivity=false;tab='Expenses';query='';category='';feed=[];
+ if(cached||!id){renderApp();void refresh({silent:true});}
+ else void refresh();
+}
+function openActivity(){
+ groupId=null;details=null;workspaceActivity=true;feed=!demo?(feedSnapshots.get('workspace')??[]):[];
+ renderApp();if(navigator.onLine!==false||demo)void refresh();
+}
 function navRail(){return '<aside class="rail"><button id="overview" class="brand link" aria-label="Evenly overview">'+brand+'</button><div class="rail-title">WORKSPACE</div>'+
  '<button class="rail-item '+(!groupId&&!workspaceActivity?'active':'')+'" data-group="">'+icon('wallet')+' Overview</button><button id="workspace-activity" class="rail-item '+(workspaceActivity?'active':'')+'">'+icon('clock')+' Activity</button><div class="rail-title rail-groups">YOUR GROUPS <button id="rail-add" class="icon-btn" aria-label="Create group">'+icon('plus',16)+'</button></div>'+
  groups.map(g=>'<button class="rail-item '+(g.id===groupId?'active':'')+'" data-group="'+h(g.id)+'"><span class="rail-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><span>'+h(g.name)+'</span></button>').join('')+
@@ -225,11 +240,21 @@ function patchView({groupChanged,detailsChanged,historyChanged}){
  if(historyChanged)patch('#history-rows');
 }
 function bindRows(){for(const el of $$('[data-entry]'))el.onclick=()=>entryDialog(details.entries.find(e=>e.id===el.dataset.entry));}
+function updateConnection(){
+ const bar=$('#connection-status');
+ if(bar)bar.hidden=navigator.onLine!==false;
+}
+function mobileNav(){
+ return '<nav class="mobile-dock" aria-label="Quick navigation"><button class="link" id="mobile-overview"'+(!details&&!workspaceActivity?' aria-current="page"':'')+'>'+icon('group')+'<span>Groups</span></button>'+
+ '<button class="link" id="mobile-activity"'+(workspaceActivity?' aria-current="page"':'')+'>'+icon('clock')+'<span>Activity</span></button>'+
+ '<button class="link dock-primary" id="mobile-add">'+icon('plus')+'<span>'+(details?'Add expense':'New group')+'</span></button></nav>';
+}
 function renderApp(){
  root.innerHTML='<div class="app-shell">'+navRail()+'<div class="app-main"><div class="mobile-bar"><button class="icon-btn" id="mobile-menu" aria-label="Toggle groups" aria-expanded="false">'+icon('menu')+'</button><span class="brand">'+brand+'</span></div>'+
- (demo?'<div class="demo-banner"><strong>Demo mode</strong> Sample data stays in this tab. <button class="link" id="demo-exit">Exit demo '+icon('arrow',14)+'</button></div>':'')+'<div class="workspace">'+workspaceHTML()+'</div></div></div>';
- bindGroupButtons(root);
- for(const b of $$('[data-tab]'))b.onclick=()=>{tab=b.dataset.tab;feed=[];renderApp();$('[data-tab="'+tab+'"]')?.focus();if(tab==='Activity')void refresh();};
+ (demo?'<div class="demo-banner"><strong>Demo mode</strong> Sample data stays in this tab. <button class="link" id="demo-exit">Exit demo '+icon('arrow',14)+'</button></div>':'')+(!demo?'<p class="connection-status" id="connection-status" role="status" hidden>Offline. Showing your last loaded data.</p>':'')+'<div class="workspace">'+workspaceHTML()+'</div>'+mobileNav()+'</div></div>';
+ updateConnection();bindGroupButtons(root);
+ nav('#mobile-overview',()=>setGroup(null));nav('#mobile-activity',openActivity);nav('#mobile-add',()=>details?entryDialog():groupDialog());
+ for(const b of $$('[data-tab]'))b.onclick=()=>{tab=b.dataset.tab;feed=tab==='Activity'&&!demo?(feedSnapshots.get(groupId)??[]):[];renderApp();$('[data-tab="'+tab+'"]')?.focus();if(tab==='Activity'&&(navigator.onLine!==false||demo))void refresh({silent:true});};
  nav('#mobile-menu',()=>{const isOpen=$('.app-shell').classList.toggle('show-rail');$('#mobile-menu').setAttribute('aria-expanded',String(isOpen));});
  nav('#workspace-activity',openActivity);nav('#overview',()=>setGroup(null));nav('#back',()=>setGroup(null));nav('#rail-add',groupDialog);nav('#new-group',groupDialog);
  nav('#refresh',async()=>{await refresh();$('#refresh')?.focus();});nav('#join',()=>joinDialog());nav('#invite',inviteDialog);nav('#add-expense',()=>entryDialog());nav('#settle',()=>paymentDialog());nav('#export',exportCsv);
@@ -262,15 +287,44 @@ function joinDialog(code=''){
  if(!details)void refresh();
 }
 function inviteDialog(){
- if(demo){toast('Invite links work in live groups, outside the demo.');return;}
+ if(demo){toast('Invite QR codes work in live groups, outside the demo.');return;}
  const id=details.id;
- pop('Invite people','<p class="helper">Anyone with this link can join after signing in. It expires after seven days. Generating a new link revokes the previous one.</p>',
+ pop('Invite people','<p class="helper">Create a QR code and link for this group. Anyone you share them with can join after signing in. The invite expires in seven days. Generating a new invite replaces the old one.</p>',
  async ()=>{
   const code=await rpc('invite',{group_id:id});
-  const url=new URL(location.pathname,location.origin);url.searchParams.set('join',code);
-  pop('Your invite link','<p class="helper">Share this only with people you want in the group.</p><label>Invite link<input id="invite-url" readonly value="'+h(url.href)+'"></label>',
-  async ()=>{try{await navigator.clipboard.writeText(url.href);toast('Invite link copied.');}catch{$('#invite-url').select();toast('Select and copy the invite link.');}},{submit:'Copy link',close:'Done'});
- },{submit:'Generate link'});
+  const url=new URL('/',location.origin);url.searchParams.set('join',code);
+  showGroupInvite(url);
+ },{submit:'Generate QR & link'});
+}
+function showGroupInvite(url){
+ const body='<div class="invite-qr-card"><canvas id="invite-qr" role="img" aria-label="QR code for this group invite" hidden></canvas><p id="qr-hint" class="helper">Preparing your QR code…</p></div>'+
+  '<label>Invite link<input id="invite-url" readonly value="'+h(url.href)+'"></label>'+
+  '<div class="invite-share"><button type="button" class="button ghost small" id="copy-invite">'+icon('invite',16)+' Copy link</button>'+
+  (typeof navigator.share==='function'?'<button type="button" class="button ghost small" id="share-invite">Share link</button>':'')+
+  '<button type="button" class="button ghost small" id="save-qr" hidden>'+icon('download',16)+' Save QR</button></div>';
+ pop('Invite to your group',body,null,{close:'Done',onOpen:()=>{
+  const hint=$('#qr-hint',overlay), canvas=$('#invite-qr',overlay), save=$('#save-qr',overlay);
+  const copy=async()=>{
+   try{await navigator.clipboard.writeText(url.href);toast('Invite link copied.');}
+   catch{$('#invite-url',overlay)?.select();toast('Select and copy the invite link.');}
+  };
+  nav('#copy-invite',copy);
+  nav('#share-invite',async()=>{
+   try{await navigator.share({title:'Join my Evenly group',url:url.href});}
+   catch(e){if(e.name!=='AbortError')await copy();}
+  });
+  save.onclick=()=>{
+   const file=document.createElement('a');
+   file.download='evenly-group-invite.png';
+   file.href=canvas.toDataURL('image/png');
+   file.click();
+  };
+  void import('./invite-qr.js').then(({drawInviteQR})=>{
+   if(!overlay.open||!canvas.isConnected)return;
+   drawInviteQR(canvas,url.href);
+   canvas.hidden=save.hidden=false;hint.textContent='Scan with your phone camera to join.';
+  }).catch(()=>{if(hint.isConnected)hint.textContent='QR unavailable. You can still share the invite link.';});
+ }});
 }
 function entryDialog(entry){
  if(entry?.kind==='settlement')return paymentDialog(entry);
@@ -363,6 +417,7 @@ async function init(){
  supabase.auth.onAuthStateChange((event,next)=>{
   if(event==='PASSWORD_RECOVERY'){session=next;auth('reset');}
   else if(event==='TOKEN_REFRESHED'&&session&&!demo)session=next;
+  else if(event==='SIGNED_OUT'&&session&&!demo){if(overlay.open)overlay.close();landing();}
  });
  const {data,error}=await supabase.auth.getSession();
  if(error)toast(msg(error));
@@ -370,8 +425,9 @@ async function init(){
  else if(invite)auth();
 }
 document.addEventListener('visibilitychange',scheduleSync);
-window.addEventListener('online',scheduleSync);
-setInterval(()=>{if(live?.needsCatchup())scheduleSync();},12000);
+window.addEventListener('offline',updateConnection);
+window.addEventListener('online',()=>{updateConnection();scheduleSync();});
+setInterval(()=>{if(live?.needsCatchup())scheduleSync();},20000);
 // Heal a missed broadcast even if the tab still believes its socket is healthy.
-setInterval(scheduleSync,60000);
+setInterval(scheduleSync,180000);
 void init();

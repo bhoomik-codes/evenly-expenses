@@ -71,7 +71,7 @@ export function landingHtml(showDemo = true) {
         <section class="lv-how" id="evenly-how" aria-labelledby="lv-how-heading">
           <div class="lv-how-heading"><h2 id="lv-how-heading">Three steps.<br>No spreadsheet.</h2></div>
           <ol>
-            <li><span class="lv-how-number">01</span><span class="lv-how-icon">${svg('group')}</span><h3>Get everyone in</h3><p>Create a group and share the invite link. Everyone sees the same record.</p></li>
+            <li><span class="lv-how-number">01</span><span class="lv-how-icon">${svg('group')}</span><h3>Get everyone in</h3><p>Create a group and share its QR code or invite link. Everyone sees the same record.</p></li>
             <li><span class="lv-how-number">02</span><span class="lv-how-icon">${svg('receipt')}</span><h3>Log what you paid</h3><p>Pick who paid and how to split it: equally, by exact amounts, percentages, or shares.</p></li>
             <li><span class="lv-how-number">03</span><span class="lv-how-icon">${svg('send')}</span><h3>Settle when you’re ready</h3><p>See who owes whom. Pay outside Evenly and mark the payment in the group.</p></li>
           </ol>
@@ -79,7 +79,7 @@ export function landingHtml(showDemo = true) {
         <section class="lv-watch" id="evenly-watch" aria-labelledby="lv-watch-heading">
           <div class="lv-watch-copy"><h2 id="lv-watch-heading">From first bill<br>to <em>settled up.</em></h2><p>See how a group goes from logging dinner to knowing exactly who needs to pay whom.</p>
           ${showDemo ? `<button type="button" class="lv-watch-link" data-full-demo>Open the sample group ${svg('arrow',18)}</button>` : ''}</div>
-          <div class="lv-screen"><div class="lv-screen-bar"><i></i><i></i><i></i><span>EVENLY • PRODUCT TOUR</span></div><video controls playsinline preload="metadata" aria-label="Evenly product walkthrough" poster="./walkthrough-poster.jpg"><source src="./walkthrough.mp4" type="video/mp4"><source src="./walkthrough.webm" type="video/webm"></video><div class="lv-video-fallback" data-video-fallback hidden>The player couldn’t load. <a href="/walkthrough.webm">Open the product walkthrough</a>.</div></div>
+          <div class="lv-screen"><div class="lv-screen-bar"><i></i><i></i><i></i><span>EVENLY • PRODUCT TOUR</span></div><video controls playsinline preload="none" aria-label="Evenly product walkthrough" poster="./walkthrough-poster.jpg"><source src="./walkthrough.mp4" type="video/mp4"><source src="./walkthrough.webm" type="video/webm"></video><div class="lv-video-fallback" data-video-fallback hidden>The player couldn’t load. <a href="/walkthrough.webm">Open the product walkthrough</a>.</div></div>
         </section>
       </main>
       <footer class="lv-footer"><a class="lv-brand" href="#evenly-main" aria-label="Evenly home"><img src="/brand.svg" alt="" width="34" height="34">Evenly<span class="lv-brand-period">.</span></a><span>Keep the memories, not the math.</span><button type="button" class="lv-sign-in" data-start="signup">Get started ${svg('arrow',16)}</button></footer>

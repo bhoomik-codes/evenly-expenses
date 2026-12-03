@@ -4,13 +4,15 @@ Run against Vite or a deployed build via EVENLY_QA_URL. No real accounts or emai
 import base64
 import json
 import os
+from pathlib import Path
 from datetime import datetime, timezone
 from time import time
 from uuid import uuid4
 from playwright.sync_api import sync_playwright, expect
 
 url = os.environ.get('EVENLY_QA_URL', 'http://127.0.0.1:4181/')
-g, a, b = (str(uuid4()) for _ in range(3))
+g, a, b, invite = (str(uuid4()) for _ in range(4))
+joined = {a}
 members = [{'id': a, 'name': 'Alice'}, {'id': b, 'name': 'Bob'}]
 group = {'id': g, 'name': 'QA group', 'kind':'Trip', 'currency':'INR', 'owner': a}
 entries, events, sockets, errors = [], [], [], []
@@ -19,6 +21,10 @@ topic = 'realtime:evenly-group:' + g
 def token(user):
     encode = lambda data: base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip('=')
     return encode({'alg':'HS256','typ':'JWT'}) + '.' + encode({'sub':user, 'exp':int(time()) + 3600}) + '.test'
+
+def broadcast():
+    for ws in sockets:
+        ws.send(json.dumps([None,None,topic,'broadcast',{'event':'changed','type':'broadcast','payload':{}}]))
 
 def http(route, person):
     path = route.request.url.split('?')[0]
@@ -29,9 +35,18 @@ def http(route, person):
     elif '/auth/v1/user' in path:
         data = user
     elif path.endswith('evenly_list_groups'):
-        data = [{**group, 'member_count':2, 'balance':0}]
+        data = [{**group, 'member_count':len(joined), 'balance':0}] if person['id'] in joined else []
     elif path.endswith('evenly_group'):
-        data = {**group, 'members':members, 'entries':entries}
+        assert person['id'] in joined
+        data = {**group, 'members':[m for m in members if m['id'] in joined], 'entries':entries}
+    elif path.endswith('evenly_invite'):
+        assert person['id'] == a and route.request.post_data_json['group_id'] == g
+        data = invite
+    elif path.endswith('evenly_join'):
+        assert route.request.post_data_json['invite_code'] == invite
+        joined.add(person['id'])
+        broadcast()
+        data = g
     elif path.endswith('evenly_activity'):
         data = events
     elif path.endswith('evenly_save'):
@@ -43,8 +58,7 @@ def http(route, person):
                           'action':'expense_added','amount':entry['amount'],'currency':'INR','title':entry['title'],
                           'payer_name':person['name'],'created_at':datetime.now(timezone.utc).isoformat()})
         data = entry['id']
-        for ws in sockets:
-            ws.send(json.dumps([None,None,topic,'broadcast',{'event':'changed','type':'broadcast','payload':{}}]))
+        broadcast()
     else:
         raise AssertionError('Unexpected mocked request: ' + path)
     route.fulfill(json=data)
@@ -62,23 +76,45 @@ def socket(ws):
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH'),args=['--no-sandbox'])
-    def enter(person, width):
+    def enter(person, width, scanned_url=None):
         context = browser.new_context(viewport={'width':width, 'height':800})
         context.route('**/*.supabase.co/**', lambda route: http(route,person))
         context.route_web_socket('wss://**/realtime/v1/websocket*', socket)
         page = context.new_page()
         page.on('pageerror',lambda error: errors.append(str(error)))
-        page.goto(url,wait_until='domcontentloaded')
-        page.locator('[data-start="signin"]').first.click()
+        page.goto(scanned_url or url,wait_until='domcontentloaded')
+        if not scanned_url:
+            page.locator('[data-start="signin"]').first.click()
         page.locator('[name=email]').fill(person['name']+'@example.invalid')
         page.locator('[name=password]').fill('not-a-real-password')
         page.locator('#overlay button[type="submit"]').click()
-        page.locator('.group-tile').click()
+        if scanned_url:
+            expect(page.locator('#overlay input[name=code]')).to_have_value(invite)
+            page.locator('#overlay button[type="submit"]').click()
+        else:
+            page.locator('.group-tile').click()
         expect(page.get_by_role('heading',name='QA group.')).to_be_visible()
         return page
     alice = enter(members[0], 1180)
-    bob = enter(members[1], 390)
+    alice.locator('#invite').click()
+    alice.get_by_role('button',name='Generate QR & link').click()
+    expect(alice.locator('#invite-qr')).to_be_visible()
+    decoder = Path(os.environ.get('JSQR_PATH', 'node_modules/jsqr/dist/jsQR.js'))
+    alice.add_script_tag(path=decoder)
+    scanned_url = alice.locator('#invite-qr').evaluate("""canvas=>{
+        const frame = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+        return window.jsQR(frame.data,frame.width,frame.height).data;
+    }""")
+    assert scanned_url == alice.locator('#invite-url').input_value() == url + '?join=' + invite
+    with alice.expect_download() as actual:
+        alice.locator('#save-qr').click()
+    assert actual.value.suggested_filename == 'evenly-group-invite.png'
+    assert Path(actual.value.path()).read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a'))
+    alice.get_by_role('button',name='Done').click()
+    bob = enter(members[1], 390, scanned_url)
+    assert b in joined
     assert len(sockets)==2
+    expect(alice.locator('#group-meta')).to_contain_text('2 members')
     bob.locator('#search').fill('Train')
     bob.evaluate('window.searchRef = document.querySelector("#search"); window.shellRef = document.querySelector(".app-shell")')
     alice.locator('#add-expense').click()
@@ -92,8 +128,7 @@ with sync_playwright() as pw:
     assert bob.evaluate('document.activeElement === searchRef && searchRef.value === "Train" && shellRef === document.querySelector(".app-shell")')
     bob.locator('[data-tab=Activity]').click()
     expect(bob.locator('#history-rows')).to_contain_text('Alice added an expense')
-    bob.locator('#mobile-menu').click()
-    bob.locator('#workspace-activity').click()
+    bob.locator('#mobile-activity').click()
     expect(bob.locator('#history-rows')).to_contain_text('QA group')
     alice.locator('#add-expense').click()
     alice.locator('[name=title]').fill('Boarding snacks')
@@ -101,5 +136,21 @@ with sync_playwright() as pw:
     alice.get_by_role('button',name='Save expense').click()
     expect(bob.locator('#history-rows')).to_contain_text('Boarding snacks',timeout=4500)
     assert bob.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    bob.locator('#mobile-overview').click()
+    bob.locator('.group-tile').click()
+    expect(bob.get_by_role('heading',name='QA group.')).to_be_visible()
+    bob.context.set_offline(True)
+    expect(bob.locator('#connection-status')).to_be_visible()
+    bob.locator('#mobile-overview').click()
+    bob.locator('.group-tile').click()
+    expect(bob.locator('#group-spending')).to_contain_text('170')
+    # Go offline with a loaded group; the draft must stay open if Save cannot send.
+    bob.locator('#mobile-add').click()
+    bob.locator('[name=title]').fill('Offline draft')
+    bob.locator('[name=amount]').fill('25')
+    bob.get_by_role('button',name='Save expense').click()
+    expect(bob.locator('#overlay .error')).to_contain_text('offline')
+    expect(bob.locator('[name=title]')).to_have_value('Offline draft')
+    assert len(entries)==2
     assert not errors, errors
-    print('Two-browser test passed: private socket, live expense/balance without navigation, search focus preserved, group and workspace history, mobile layout.')
+    print('Two-browser test passed: decoded invite QR, PNG download, mobile sign-in and join, live balances/history, and offline draft kept open.')
