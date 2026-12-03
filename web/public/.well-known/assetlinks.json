@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.evenly.app.preview",
+      "sha256_cert_fingerprints": [
+        "DF:25:22:20:7C:10:48:5B:A2:BB:54:0C:07:FE:EE:F3:D2:F4:9B:E8:CA:B0:DC:30:12:7B:02:5F:DA:07:A7:51"
+      ]
+    }
+  }
+]

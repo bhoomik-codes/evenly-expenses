@@ -1,6 +1,6 @@
 import './ui.css';
 import './landing.css';
-import {renderLanding} from './landing.js';
+import {androidApk,renderLanding} from './landing.js';
 import {liveGroups} from './live.js';
 import {upiPaymentURI} from './upi.js';
 import {createExpenseQueue} from './offline-expenses.js';
@@ -87,7 +87,7 @@ function resetUnread(){unreadGeneration++;unread=new Map();if(unreadTimer)clearT
 const initialQuery=new URL(location.href).searchParams;
 let sharedGroup=initialQuery.get('group'),sharedPayment=initialQuery.get('payment');
 if(!uuid.test(sharedGroup??'')||!uuid.test(sharedPayment??'')){sharedGroup=null;sharedPayment=null;}
-let invite=new URL(location.href).searchParams.get('join');
+let invite=initialQuery.get('join');
 if(!uuid.test(invite??'')) invite=null;
 const who=()=>demo?'you':session?.user?.id;
 const name=()=>demo?'You':(session?.user?.user_metadata?.display_name||session?.user?.email?.split('@')[0]||'Member').slice(0,60);
@@ -115,6 +115,7 @@ function auth(mode='signin'){
  pop(label,
   '<p class="helper">'+(invite?'Sign in or create an account to accept your group invitation.':sharedGroup?'Sign in to see this group’s payment.':create?'Start sharing expenses. No subscription or card needed.':recover?'We’ll send a password reset link if email delivery is available.':reset?'Use a new password with at least 8 characters.':'Pick up where you left off.')+'</p>'+
   (locked?'<p class="notice">Live accounts are not configured on this build. The demo is available without an account.</p>':'')+
+  (invite&&mode==='signin'?'<p class="helper">Or <a class="link" href="'+h(androidApk)+'">download Evenly for Android</a> and scan your invite again after installing.</p>':'')+
   (create?'<label>Display name<input name="display" required maxlength="60" autocomplete="name" placeholder="e.g. Mira Shah"></label>':'')+
   (!reset?'<label>Email<input name="email" type="email" required autocomplete="email" placeholder="you@example.com"></label>':'')+
   (!recover?'<label>Password<input name="password" type="password" required minlength="'+(create||reset?'8':'1')+'" autocomplete="'+(create||reset?'new-password':'current-password')+'"></label>':'')+
@@ -127,7 +128,7 @@ function auth(mode='signin'){
    }else if(reset){
     const {error}=await supabase.auth.updateUser({password:data.get('password')});if(error)throw error;overlay.close();history.replaceState(null,'',location.pathname);toast('Password updated.');refresh();
    }else if(create){
-    const redirect=new URL(location.pathname,location.origin);if(invite)redirect.searchParams.set('join',invite);else if(sharedGroup){redirect.searchParams.set('group',sharedGroup);redirect.searchParams.set('payment',sharedPayment);}
+    const redirect=new URL('/',location.origin);if(invite)redirect.searchParams.set('join',invite);else if(sharedGroup){redirect.searchParams.set('group',sharedGroup);redirect.searchParams.set('payment',sharedPayment);}
     const {data:resp,error}=await supabase.auth.signUp({email:data.get('email').trim(),password:data.get('password'),options:{data:{display_name:data.get('display').trim()},emailRedirectTo:redirect.href}});
     if(error)throw error;overlay.close();
     if(!resp.session)toast('Check your inbox to confirm your account.');else await enter(resp.session);
@@ -463,7 +464,7 @@ function joinDialog(code=''){
   let c=f.get('code').trim();try{c=new URL(c).searchParams.get('join')??c;}catch{}
   if(!uuid.test(c))throw Error('That doesn’t look like a group invite.');
   const id=await rpc('join',{invite_code:c,display_name:name()});
-  invite=null;history.replaceState(null,'',location.pathname);overlay.close();setGroup(id);toast('You joined the group.');
+  invite=null;history.replaceState(null,'','/');overlay.close();setGroup(id);toast('You joined the group.');
  },{submit:'Join group',onOpen:()=>{if(code)$('input[name=code]',overlay).focus();}});
  if(!details)void refresh();
 }
@@ -473,7 +474,7 @@ function inviteDialog(){
  pop('Invite people','<p class="helper">Create a QR code and link for this group. Anyone you share them with can join after signing in. The invite expires in seven days. Generating a new invite replaces the old one.</p><button type="button" id="revoke-invite" class="button ghost">Revoke existing invite</button>',
  async ()=>{
   const code=await rpc('invite',{group_id:id});
-  const url=new URL('/',location.origin);url.searchParams.set('join',code);
+  const url=new URL('/join/',location.origin);url.searchParams.set('join',code);
   showGroupInvite(url);
  },{submit:'Generate QR & link',onOpen:()=>nav('#revoke-invite',()=>{
   pop('Revoke the group invite?','<p class="helper">Existing members keep access. The current link and QR stop working immediately.</p>',async()=>{

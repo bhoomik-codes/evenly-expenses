@@ -1,4 +1,4 @@
-import {readFile,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import { landingHtml } from '../web/landing.js';
 
@@ -59,6 +59,11 @@ if(!html.includes(closing)) throw Error('Could not find the document head');
 html=html.replace('<!-- EVENLY_SECURITY -->',security).replace('<!-- EVENLY_META -->','').replace(closing,()=>meta.join('\n')+'\n'+closing)
  .replace(shell,()=>'<div id="root" tabindex="-1">'+landingHtml(true)+'</div>');
 await writeFile(file('index.html'),html);
+// Invite links stay HTTPS: browsers without the Android app get this same SPA.
+// Exclude the invitation entry page from indexing and keep it out of the sitemap.
+const joinHtml=html.replace(/<meta name="robots" content="[^"]*">/,'<meta name="robots" content="noindex, follow">');
+await mkdir(file('join/'),{recursive:true});
+await writeFile(file('join/index.html'),joinHtml);
 await writeFile(file('robots.txt'),url?'User-agent: *\nAllow: /\nSitemap: '+origin+'/sitemap.xml\n':'User-agent: *\nDisallow: /\n');
 await writeFile(file('sitemap.xml'),'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+(url?'\n  <url><loc>'+clean(url)+'</loc></url>\n':'')+'</urlset>\n');
 console.log(url?'Prerendered Evenly and built crawl files for '+url:'Prerendered Evenly with indexing disabled for this local artifact');

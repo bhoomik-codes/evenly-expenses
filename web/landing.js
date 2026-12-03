@@ -2,6 +2,8 @@ const icons = {
   logo: '<path d="M4 9h16M4 15h16"/><path d="m4 9 3-3M20 15l-3 3"/>',
   arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
   down: '<path d="M12 4v15m-6-6 6 6 6-6"/>',
+  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5.5h3M11 18.5h2"/>',
+  download: '<path d="M12 3v12m-4-4 4 4 4-4M5 17v3h14v-3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M6 12h12"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
@@ -10,6 +12,7 @@ const icons = {
   send: '<path d="m3 10 18-7-7 18-4-7-7-4Zm7 4L21 3"/>',
 };
 const svg = (k, size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[k]}</svg>`;
+export const androidApk = 'https://github.com/bhoomik-codes/evenly-android/releases/download/android-preview-5/evenly-android.apk';
 const format = n => '₹' + new Intl.NumberFormat('en-IN', {minimumFractionDigits:n%100?2:0, maximumFractionDigits:2}).format(n/100);
 const demo = {
   dinner: {title:'Friday dinner', amount:'2400', icon:'receipt'},
@@ -39,6 +42,14 @@ export function landingHtml(showDemo = true) {
               <a class="lv-tour-link" href="#evenly-watch">Watch the tour ${svg('down',15)}</a>
             </div>
             <small class="lv-note">No subscriptions. No credit card.</small>
+            <div class="lv-android-option">
+              <a class="lv-android" href="${androidApk}" aria-describedby="lv-android-note">
+                <span class="lv-android-icon">${svg('phone',22)}</span>
+                <span class="lv-android-label"><strong>Download for Android</strong><small>APK · Direct download</small></span>
+                <span class="lv-android-download">${svg('download',18)}</span>
+              </a>
+              <small class="lv-android-note" id="lv-android-note">On iPhone or desktop? Use Evenly in your browser.</small>
+            </div>
           </div>
           <div class="lv-stage" id="evenly-demo">
             <div class="lv-stage-orbit" aria-hidden="true"></div>

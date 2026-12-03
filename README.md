@@ -26,3 +26,9 @@ npm test covers money conversion, rounding, the main split modes, settlement mat
 
 ## Security configuration
 The production build generates a Content Security Policy and no-referrer policy. Render HTTP headers for frame protection and browser permissions are listed in render.yaml; on manually provisioned services apply these in Settings → Headers. Use only the Supabase publishable key in the web build. Group chat is membership restricted and served over HTTPS, but is not end-to-end encrypted.
+
+### Android download and invitation links
+
+The home page links to the specific signed Android APK that the site verifies. New invite links use `/join/?join=<code>`; `/join/` serves a browser fallback using the same account and invitations. Older links at `/?join=<code>` still work in the browser. Account confirmation and recovery remain on the browser-only root.
+
+When promoting a new Android APK, update the download link in `web/landing.js` and match the package ID and SHA-256 signing certificate from its GitHub Actions App Links metadata in `web/public/.well-known/assetlinks.json`. Keep the same private distribution key for seamless upgrades. Never commit a keystore or authorize a fingerprint from an unrelated build.
