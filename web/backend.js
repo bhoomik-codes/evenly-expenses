@@ -6,7 +6,7 @@ export async function rpc(name,args={}) {
  if(globalThis.navigator?.onLine===false) throw Error('You’re offline. Reconnect and try again.');
  if(!supabase) throw Error('The live database is not configured. You can still try the demo.');
  const {data,error}=await supabase.rpc('evenly_'+name,args);
- if(error) throw Error(error.message);
+ if(error) throw Object.assign(new Error(error.message),{code:error.code,status:error.status});
  return data;
 }
 export function sample() {

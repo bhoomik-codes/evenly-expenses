@@ -6,13 +6,16 @@ Mobile-first free shared expense tracker. Independent of Splitwise.
 - Equal, exact, percentage, and weighted expense splits with integer minor units.
 - Live group balances and a private Activity feed for expense, repayment and membership changes.
 - Multiple group currencies, category/search filters and CSV export.
-- Ledger corrections, balances, suggested transfers, and manually recorded settlements.
+- Ledger corrections with a ten-minute expense undo, revocable invites, and duplicate-safe offline saving for new expenses in already loaded groups. Reopening the website itself still requires internet.
+- Optional UPI profile QR, exact INR expense-payment QR, and recipient-confirmed repayments. The browser opens an external UPI app; Evenly does not process or bank-verify transfers.
+- Private group chat with emoji, linked expenses, and on-demand previews or downloads for JPG, PNG, WebP, PDF, TXT and CSV up to 2 MB per file. Group and project caps keep attachment storage bounded.
+- Balances, suggested transfers, manually recorded settlements, and private payment status links.
 - Mobile shortcuts for groups, activity, and adding expenses. Previously opened groups stay readable until you reload or sign out if connectivity drops. Real writes still require a connection.
 - A landing-page calculator, a preloaded demo, and an on-demand product walkthrough.
 - Does not send or receive money. Receipt OCR, automatic FX, scheduled recurring bills, and payment integrations are not included.
 
 ## Local
-Run npm ci, then npm test and npm run dev. Without backend configuration, the sample group and landing calculator work; sign-in does not. For a live database, duplicate web/.env.example as web/.env.local and use only a Supabase publishable key. Run db/schema.sql followed by db/harden_rpc.sql and db/live_activity.sql in an empty, dedicated project, or use an equivalent tracked migration. Do not deploy with a secret/service role key.
+Run npm ci, then npm test and npm run dev. Without backend configuration, the sample group and landing calculator work; sign-in does not. For a live database, duplicate web/.env.example as web/.env.local and use only a Supabase publishable key. Run db/schema.sql followed by db/harden_rpc.sql, db/live_activity.sql, db/trust_controls.sql, db/offline_expenses.sql, db/upi_payments.sql and db/group_chat.sql in that order in an empty, dedicated project, or use an equivalent tracked migration. Do not deploy with a secret/service role key.
 
 ## Render
 Deploy a Static Site using npm ci && npm run build, publish dist. Set VITE_SUPABASE_URL and VITE_SUPABASE_KEY as Render build variables. render.yaml describes the same no-compute deployment. In Supabase Auth URL Configuration, set the HTTPS site as the Site URL, and allow its root for entry/invites and the password recovery callback. Keep confirmation enabled for verified email accounts. Configure an SMTP provider for public account confirmations and password resets; Supabase's built-in mailer is for organization team addresses only. Test with two independent accounts before announcing the public launch.

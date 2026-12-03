@@ -1,6 +1,6 @@
 // Notifications carry no ledger data. Refresh snapshots through the existing
 // authenticated RPCs, with a quiet fallback when a socket is unavailable.
-export function liveGroups(client, invalidate) {
+export function liveGroups(client, invalidate, notifyChat=()=>{}) {
  const channels=new Map();
  let wanted=0, generation=0;
  const cap=40;
@@ -25,11 +25,13 @@ export function liveGroups(client, invalidate) {
     const state={channel,status:null};
     channels.set(id,state);
     channel.on('broadcast',{event:'changed'},()=>{
-     if(channels.get(id)===state)invalidate();
+     if(channels.get(id)===state)invalidate(id);
+    }).on('broadcast',{event:'chat_changed'},()=>{
+     if(channels.get(id)===state)notifyChat(id);
     }).subscribe(status=>{
      if(channels.get(id)!==state)return;
      state.status=status;
-     if(status==='SUBSCRIBED')invalidate(); // Also catch anything missed while reconnecting.
+     if(status==='SUBSCRIBED')invalidate(id); // Also catch anything missed while reconnecting.
      else if(status==='CLOSED'){
       channels.delete(id);
       void client.removeChannel(channel);

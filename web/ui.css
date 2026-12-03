@@ -148,3 +148,19 @@ a{color:inherit}
  .mobile-dock .dock-primary{color:var(--forest);font-weight:800}
  #toast{bottom:calc(68px + env(safe-area-inset-bottom,0px))}
 }
+
+.tabs{overflow-x:auto;gap:clamp(10px,3vw,19px);scrollbar-width:thin}
+.tabs button{flex:0 0 auto;white-space:nowrap}
+.tabs button.active::after{bottom:0}
+.payment-card{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:start;padding:13px 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}
+.payment-card h3{margin:5px 0 0;font-size:1rem}
+.payment-card p{margin:4px 0}
+.payment-state{display:inline-block;color:var(--forest);background:#ebefd9;border-radius:6px;padding:3px 7px;font-size:.75rem}
+.payment-controls{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:7px}
+.payment-total{font-size:1.55rem;font-weight:750;margin:0}
+a.button{text-decoration:none}
+.sync-queue{background:#faf8e8;padding:9px 13px;border:1px solid var(--rule);border-radius:9px;margin-bottom:12px}
+.sync-queue summary{font-weight:700;color:var(--forest);cursor:pointer}
+.sync-card{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:7px 0}
+.sync-card small{display:block}
+#undo-expense:not(:empty){padding:0 10px;background:#ecf0dc;border-radius:8px;margin-bottom:12px}

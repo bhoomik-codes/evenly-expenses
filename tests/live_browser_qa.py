@@ -17,16 +17,21 @@ members = [{'id': a, 'name': 'Alice'}, {'id': b, 'name': 'Bob'}]
 group = {'id': g, 'name': 'QA group', 'kind':'Trip', 'currency':'INR', 'owner': a}
 entries, events, sockets, errors = [], [], [], []
 topic = 'realtime:evenly-group:' + g
+profiles, payments, removed = {}, [], {}
+revoke_count = 0
+messages, files = [], {}
+tiny_png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=')
 
 def token(user):
     encode = lambda data: base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip('=')
     return encode({'alg':'HS256','typ':'JWT'}) + '.' + encode({'sub':user, 'exp':int(time()) + 3600}) + '.test'
 
-def broadcast():
+def broadcast(event='changed'):
     for ws in sockets:
-        ws.send(json.dumps([None,None,topic,'broadcast',{'event':'changed','type':'broadcast','payload':{}}]))
+        ws.send(json.dumps([None,None,topic,'broadcast',{'event':event,'type':'broadcast','payload':{}}]))
 
 def http(route, person):
+    global revoke_count
     path = route.request.url.split('?')[0]
     user = {'id':person['id'], 'aud':'authenticated', 'role':'authenticated',
             'email':person['name']+'@example.invalid', 'user_metadata':{'display_name':person['name']}}
@@ -42,14 +47,78 @@ def http(route, person):
     elif path.endswith('evenly_invite'):
         assert person['id'] == a and route.request.post_data_json['group_id'] == g
         data = invite
+    elif path.endswith('evenly_revoke_invite'):
+        assert person['id'] == a
+        revoke_count += 1
+        data = True
+    elif path.endswith('evenly_remove'):
+        key = route.request.post_data_json['entry_id']
+        entry = next(e for e in entries if e['id'] == key)
+        entries.remove(entry)
+        removed[key] = entry
+        data = None
+        broadcast()
+    elif path.endswith('evenly_restore'):
+        key = route.request.post_data_json['entry_id']
+        entries.append(removed.pop(key))
+        data = key
+        broadcast()
+    elif path.endswith('evenly_upi_profile'):
+        data = {'upi_id':profiles.get(person['id'])}
+    elif path.endswith('evenly_save_upi_profile'):
+        profiles[person['id']] = route.request.post_data_json['upi_id']
+        data = {'upi_id':profiles[person['id']]}
+    elif path.endswith('evenly_expense_payment'):
+        entry = next(e for e in entries if e['id'] == route.request.post_data_json['entry_id'])
+        data = {'id':str(uuid4()),'group_id':g,'entry_id':entry['id'],'title':entry['title'],'amount':entry['shares'][b],
+           'payer_id':b,'payer_name':'Bob','recipient_id':a,'recipient_name':'Alice','upi_id':profiles.get(a),'status':'ready'}
+        payments.append(data)
+        broadcast()
+    elif path.endswith('evenly_group_payments'):
+        data = payments
+    elif path.endswith('evenly_update_payment'):
+        body = route.request.post_data_json
+        data = next(p for p in payments if p['id'] == body['payment_id'])
+        if body['action'] == 'sent':
+            assert person['id']==b and data['status']=='ready'
+            data['status']='sent'
+        elif body['action'] == 'confirm':
+            assert person['id']==a and data['status']=='sent'
+            data['status']='confirmed'
+            entries.append({'id':str(uuid4()),'title':'Payment recorded','kind':'settlement','category':'Settlement','amount':data['amount'],
+                            'payer':b,'recipient':a,'shares':{},'creator':a,'note':'','entry_date':'2026-12-03'})
+        else:
+            raise AssertionError('unexpected state update')
+        broadcast()
     elif path.endswith('evenly_join'):
         assert route.request.post_data_json['invite_code'] == invite
         joined.add(person['id'])
         broadcast()
         data = g
+    elif path.endswith('evenly_chat_list'):
+        data = messages
+    elif path.endswith('evenly_chat_reserve'):
+        req = route.request.post_data_json
+        fid = req['file_id']
+        data = g + '/' + fid + '.png'
+        files[fid] = {'path':data, 'name':req['file_name'], 'type':req['media_type']}
+    elif path.endswith('evenly_chat_send'):
+        req = route.request.post_data_json
+        exp = next((e for e in entries if e['id']==req.get('expense_id')), None)
+        data = req['message_id']
+        messages.append({'id':data, 'body':req['message_body'], 'author_id':person['id'], 'author_name':person['name'],
+                        'expense_title':exp['title'] if exp else None, 'attachment':files.get(req.get('file_id')),
+                        'created_at':datetime.now(timezone.utc).isoformat()})
+        broadcast('chat_changed')
+    elif '/storage/v1/object/' in path:
+        if route.request.method == 'POST':
+            route.fulfill(json={'Key':path.split('/object/',1)[1]})
+        else:
+            route.fulfill(body=tiny_png, content_type='image/png')
+        return
     elif path.endswith('evenly_activity'):
         data = events
-    elif path.endswith('evenly_save'):
+    elif path.endswith('evenly_save_offline') or path.endswith('evenly_save'):
         params = route.request.post_data_json
         entry = {k.removeprefix('entry_'):v for k,v in params.items() if k.startswith('entry_')}
         entry.update(id=str(uuid4()), creator=person['id'], entry_date=params['on_date'])
@@ -144,13 +213,66 @@ with sync_playwright() as pw:
     bob.locator('#mobile-overview').click()
     bob.locator('.group-tile').click()
     expect(bob.locator('#group-spending')).to_contain_text('170')
-    # Go offline with a loaded group; the draft must stay open if Save cannot send.
+    # Drafts saved offline are labelled pending, not included in shared totals.
     bob.locator('#mobile-add').click()
     bob.locator('[name=title]').fill('Offline draft')
     bob.locator('[name=amount]').fill('25')
     bob.get_by_role('button',name='Save expense').click()
-    expect(bob.locator('#overlay .error')).to_contain_text('offline')
-    expect(bob.locator('[name=title]')).to_have_value('Offline draft')
+    expect(bob.locator('#queued-expenses')).to_contain_text('Offline draft')
+    expect(bob.locator('#group-spending')).to_contain_text('170')
     assert len(entries)==2
+    bob.context.set_offline(False)
+    expect(bob.locator('#activity-rows')).to_contain_text('Offline draft')
+    expect(bob.locator('#queued-expenses')).to_be_empty()
+    assert len(entries)==3
+
+    alice.locator('#invite').click()
+    alice.locator('#revoke-invite').click()
+    alice.get_by_role('button',name='Revoke invite',exact=True).click()
+    expect(alice.locator('#toast')).to_contain_text('Invite revoked')
+    assert revoke_count==1
+
+    alice.get_by_role('button',name='Boarding snacks',exact=False).click()
+    alice.get_by_role('button',name='Remove expense',exact=True).click()
+    alice.locator('#overlay').get_by_role('button',name='Remove',exact=True).click()
+    expect(alice.locator('#activity-rows')).not_to_contain_text('Boarding snacks')
+    alice.get_by_role('button',name='Undo removal').click()
+    alice.get_by_role('button',name='Restore expense').click()
+    expect(alice.locator('#activity-rows')).to_contain_text('Boarding snacks')
+
+    alice.locator('#upi-profile').click()
+    alice.locator('[name=upi]').fill('alice@samplebank')
+    alice.get_by_role('button',name='Save UPI ID').click()
+    expect(alice.locator('#toast')).to_contain_text('UPI ID saved')
+    bob.get_by_role('button',name='Train tickets',exact=False).click()
+    bob.get_by_role('button',name='Pay your share via UPI').click()
+    expect(bob.locator('#upi-qr')).to_be_visible()
+    bob.add_script_tag(path=decoder)
+    payment_uri=bob.locator('#upi-qr').evaluate("""canvas=>{
+        const frame = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+        return window.jsQR(frame.data,frame.width,frame.height).data;
+    }""")
+    assert payment_uri.startswith('upi://pay?') and 'am=60.00' in payment_uri and 'alice%40samplebank' in payment_uri
+    bob.get_by_role('button',name='I sent this payment').click()
+    expect(bob.locator('#payment-items')).to_contain_text('awaiting confirmation')
+    assert all(e['kind']!='settlement' for e in entries)
+    alice.locator('[data-tab=Payments]').click()
+    alice.get_by_role('button',name='Confirm received').click()
+    alice.locator('#overlay').get_by_role('button',name='Confirm received').click()
+    expect(bob.locator('#payment-items')).to_contain_text('Confirmed by recipient')
+    assert len([e for e in entries if e['kind']=='settlement'])==1
+    bob.get_by_role('button',name='Post to group chat').click()
+    expect(bob.locator('#toast')).to_contain_text('posted')
+    bob.locator('[data-tab=Chat]').click()
+    alice.locator('[data-tab=Chat]').click()
+    expect(alice.get_by_role('link',name='View payment',exact=False)).to_be_visible()
+    bob.locator('.chat-input').fill('Train payment received? ')
+    bob.get_by_role('button',name='Add emoji').click()
+    bob.get_by_role('button',name='🧾',exact=True).click()
+    bob.locator('.chat-file').set_input_files({'name':'receipt.png','mimeType':'image/png','buffer':tiny_png})
+    bob.get_by_role('button',name='Send',exact=True).click()
+    expect(alice.locator('.chat-feed')).to_contain_text('Train payment received? 🧾')
+    alice.get_by_role('button',name='View photo').click()
+    expect(alice.locator('img.chat-photo')).to_be_visible()
     assert not errors, errors
-    print('Two-browser test passed: decoded invite QR, PNG download, mobile sign-in and join, live balances/history, and offline draft kept open.')
+    print('Two-browser test passed: QR join, offline sync, invite revoke, exact UPI QR, recipient confirmation, expense undo, chat payment links/emoji, and photo preview.')

@@ -2,6 +2,8 @@ import './ui.css';
 import './landing.css';
 import {renderLanding} from './landing.js';
 import {liveGroups} from './live.js';
+import {upiPaymentURI} from './upi.js';
+import {createExpenseQueue} from './offline-expenses.js';
 import {supabase,rpc,sample} from './backend.js';
 import {balances, categories, csvCell, currencies, decimal, groupKinds, minor, money, scale, simplify, split} from './ledger.js';
 
@@ -40,7 +42,23 @@ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let session=null,demo=false,groupId=null,groups=[],details=null,demoGroups=sample(),registry=0,tab='Expenses',query='',category='',timer;
 const groupSnapshots=new Map(), feedSnapshots=new Map();
 let workspaceActivity=false,feed=[],syncTimer,syncRunning=false,syncDirty=false,foreground=0;
-const live=supabase?liveGroups(supabase,scheduleSync):null;
+let undoExpense=null,chatView=null,chatLease=0,extraTimer=null;
+const live=supabase?liveGroups(supabase,group=>{
+ scheduleSync();
+ if(!group||group===groupId)scheduleExtras();
+},group=>{if(tab==='Chat'&&group===groupId)scheduleExtras();}):null;
+const expenseQueue=createExpenseQueue({rpc,userId:()=>demo?null:session?.user?.id,online:()=>navigator.onLine!==false,onChange:()=>updateQueue()});
+function scheduleExtras(){
+ if(extraTimer||!details||!session||demo||document.hidden||navigator.onLine===false)return;
+ extraTimer=setTimeout(()=>{
+  extraTimer=null;
+  if(tab==='Payments')void refreshPayments();
+  if(tab==='Chat')void chatView?.refresh(details);
+ },120);
+}
+const initialQuery=new URL(location.href).searchParams;
+let sharedGroup=initialQuery.get('group'),sharedPayment=initialQuery.get('payment');
+if(!uuid.test(sharedGroup??'')||!uuid.test(sharedPayment??'')){sharedGroup=null;sharedPayment=null;}
 let invite=new URL(location.href).searchParams.get('join');
 if(!uuid.test(invite??'')) invite=null;
 const who=()=>demo?'you':session?.user?.id;
@@ -67,7 +85,7 @@ function auth(mode='signin'){
  const locked=!supabase,create=mode==='signup', recover=mode==='recover', reset=mode==='reset';
  const label=create?'Create free account':recover?'Send reset link':reset?'Save password':'Sign in';
  pop(label,
-  '<p class="helper">'+(invite?'Sign in or create an account to accept your group invitation.':create?'Start sharing expenses. No subscription or card needed.':recover?'We’ll send a password reset link if email delivery is available.':reset?'Use a new password with at least 8 characters.':'Pick up where you left off.')+'</p>'+
+  '<p class="helper">'+(invite?'Sign in or create an account to accept your group invitation.':sharedGroup?'Sign in to see this group’s payment.':create?'Start sharing expenses. No subscription or card needed.':recover?'We’ll send a password reset link if email delivery is available.':reset?'Use a new password with at least 8 characters.':'Pick up where you left off.')+'</p>'+
   (locked?'<p class="notice">Live accounts are not configured on this build. The demo is available without an account.</p>':'')+
   (create?'<label>Display name<input name="display" required maxlength="60" autocomplete="name" placeholder="e.g. Mira Shah"></label>':'')+
   (!reset?'<label>Email<input name="email" type="email" required autocomplete="email" placeholder="you@example.com"></label>':'')+
@@ -81,7 +99,7 @@ function auth(mode='signin'){
    }else if(reset){
     const {error}=await supabase.auth.updateUser({password:data.get('password')});if(error)throw error;overlay.close();history.replaceState(null,'',location.pathname);toast('Password updated.');refresh();
    }else if(create){
-    const redirect=new URL(location.pathname,location.origin);if(invite)redirect.searchParams.set('join',invite);
+    const redirect=new URL(location.pathname,location.origin);if(invite)redirect.searchParams.set('join',invite);else if(sharedGroup){redirect.searchParams.set('group',sharedGroup);redirect.searchParams.set('payment',sharedPayment);}
     const {data:resp,error}=await supabase.auth.signUp({email:data.get('email').trim(),password:data.get('password'),options:{data:{display_name:data.get('display').trim()},emailRedirectTo:redirect.href}});
     if(error)throw error;overlay.close();
     if(!resp.session)toast('Check your inbox to confirm your account.');else await enter(resp.session);
@@ -91,15 +109,24 @@ function auth(mode='signin'){
    }
  },{submit:label,onOpen:()=>{nav('#auth-mode',()=>auth(create||recover?'signin':'signup'));nav('#forgot',()=>auth('recover'));}});
 }
-function landing(){++registry;demo=false;session=null;details=null;groupId=null;groups=[];feed=[];workspaceActivity=false;groupSnapshots.clear();feedSnapshots.clear();void live?.watch([]);renderLanding(root,{onStart:mode=>auth(mode),onDemo:startDemo});}
+function landing(){++registry;unmountChat();undoExpense=null;demo=false;session=null;details=null;groupId=null;groups=[];feed=[];workspaceActivity=false;groupSnapshots.clear();feedSnapshots.clear();void live?.watch([]);renderLanding(root,{onStart:mode=>auth(mode),onDemo:startDemo});}
 function startDemo(){scrollTo(0,0);demo=true;workspaceActivity=false;feed=[];void live?.watch([]);groupId='trip';details=null;demoGroups=sample();tab='Expenses';query='';category='';void refresh();}
 async function enter(next){
  const same=session?.user?.id===next?.user?.id&&!demo;
  session=next;if(!session)return;
  demo=false;
  if(!same){groupId=null;details=null;groups=[];feed=[];workspaceActivity=false;groupSnapshots.clear();feedSnapshots.clear();tab='Expenses';query='';category='';}
+ void flushQueue();
  if(invite){joinDialog(invite);return;}
+ if(sharedGroup){await openSharedGroup();return;}
  await refresh();
+}
+async function openSharedGroup(){
+ try{
+  const memberGroups=await rpc('list_groups');
+  if(!memberGroups.some(g=>g.id===sharedGroup))throw Error('This payment link is only open to members of the group.');
+  setGroup(sharedGroup,'Payments');
+ }catch(e){sharedGroup=null;sharedPayment=null;history.replaceState(null,'',location.pathname);await refresh();toast(msg(e));}
 }
 function watchGroups(){
  if(!live||demo||!session)return;
@@ -145,10 +172,10 @@ async function refresh({silent=false}={}){
  }catch(e){if(!valid()||silent)return;renderApp();toast(msg(e));}
  finally{if(!silent){foreground--;if(syncDirty)scheduleSync();}}
 }
-function setGroup(id){
+function setGroup(id,nextTab='Expenses'){
  const cached=!demo&&groupSnapshots.get(id);
  if(!demo&&id&&!cached&&navigator.onLine===false){toast('This group hasn’t loaded yet. Reconnect to open it.');return;}
- groupId=id;details=cached||null;workspaceActivity=false;tab='Expenses';query='';category='';feed=[];
+ groupId=id;details=cached||null;workspaceActivity=false;tab=nextTab;query='';category='';feed=[];
  if(cached||!id){renderApp();void refresh({silent:true});}
  else void refresh();
 }
@@ -156,8 +183,25 @@ function openActivity(){
  groupId=null;details=null;workspaceActivity=true;feed=!demo?(feedSnapshots.get('workspace')??[]):[];
  renderApp();if(navigator.onLine!==false||demo)void refresh();
 }
+function openGroupTab(value){
+ if(!details)return;
+ tab=value;
+ feed=tab==='Activity'&&!demo?(feedSnapshots.get(groupId)??[]):[];
+ renderApp();
+ $('[data-tab="'+tab+'"]')?.focus({preventScroll:true});
+ if(tab==='Activity'&&(navigator.onLine!==false||demo))void refresh({silent:true});
+}
+function unmountChat(){++chatLease;chatView?.destroy();chatView=null;}
+function mountChat(){
+ const el=$('#group-chat');if(!el||demo||!details)return;
+ const lease=++chatLease, g=details;
+ void import('./group-chat.js').then(({mountGroupChat})=>{
+  if(lease!==chatLease||!el.isConnected)return;
+  chatView=mountGroupChat(el,{group:g,who:who(),rpc,supabase});
+ }).catch(()=>{if(el.isConnected)el.textContent='Chat could not open. Try again when connected.';});
+}
 function navRail(){return '<aside class="rail"><button id="overview" class="brand link" aria-label="Evenly overview">'+brand+'</button><div class="rail-title">WORKSPACE</div>'+
- '<button class="rail-item '+(!groupId&&!workspaceActivity?'active':'')+'" data-group="">'+icon('wallet')+' Overview</button><button id="workspace-activity" class="rail-item '+(workspaceActivity?'active':'')+'">'+icon('clock')+' Activity</button><div class="rail-title rail-groups">YOUR GROUPS <button id="rail-add" class="icon-btn" aria-label="Create group">'+icon('plus',16)+'</button></div>'+
+ '<button class="rail-item '+(!groupId&&!workspaceActivity?'active':'')+'" data-group="">'+icon('wallet')+' Overview</button><button id="workspace-activity" class="rail-item '+(workspaceActivity?'active':'')+'">'+icon('clock')+' Activity</button>'+(!demo?'<button id="upi-profile" class="rail-item">'+icon('wallet')+' Profile & UPI</button>':'')+'<div class="rail-title rail-groups">YOUR GROUPS <button id="rail-add" class="icon-btn" aria-label="Create group">'+icon('plus',16)+'</button></div>'+
  groups.map(g=>'<button class="rail-item '+(g.id===groupId?'active':'')+'" data-group="'+h(g.id)+'"><span class="rail-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><span>'+h(g.name)+'</span></button>').join('')+
  '<div class="rail-foot"><span class="person-avatar">'+h(name().slice(0,1).toUpperCase())+'</span><div><strong>'+h(name())+'</strong><button class="link" id="signout">'+(demo?'Exit demo':'Sign out')+'</button></div></div></aside>';}
 function overview(){
@@ -174,8 +218,8 @@ function detail(){
  const inviteBtn=g.owner===who()?'<button id="invite" class="button ghost">'+icon('invite')+' Invite</button>':'';
  return '<button class="link back-link" id="back">'+icon('back',15)+' All groups</button><div class="workspace-head group-head"><div><h1>'+h(g.name)+'<span>.</span></h1><p id="group-meta">'+h(g.kind)+' / '+h(g.currency)+' / '+g.members.length+' '+(g.members.length===1?'member':'members')+' <span aria-hidden="true">·</span> '+g.entries.filter(e=>e.kind==='expense').length+' '+(g.entries.filter(e=>e.kind==='expense').length===1?'expense':'expenses')+'</p></div><div class="actions">'+refreshBtn+inviteBtn+'<button id="add-expense" class="button primary">'+icon('plus')+' Add expense</button></div></div>'+
  '<div class="stats"><article class="balance-card" id="own-balance"><p>Your balance</p><div class="'+(own<0?'negative':'positive')+'"><strong>'+money(Math.abs(own),g.currency)+'</strong></div><small>'+(own===0?'All settled':own>0?'You are owed':'You owe')+'</small></article><article id="group-spending"><p>Group spending</p><div><strong>'+money(total,g.currency)+'</strong></div><small>Payments excluded</small></article><article class="shortcuts"><p>Quick actions</p><button class="link" id="settle">'+icon('wallet')+' Record payment</button><button class="link" id="export">'+icon('download')+' Export CSV</button></article></div>'+
- '<nav aria-label="Group details" class="tabs">'+['Expenses','Balances','Members','Activity'].map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'active':'')+'" aria-current="'+(t===tab?'page':'false')+'">'+t+'</button>').join('')+'</nav>'+
- '<div id="tab-content">'+(tab==='Expenses'?activityPanel(g):tab==='Activity'?historyPanel():tab==='Balances'?balancePanel(g,net):membersPanel(g))+'</div>';
+ '<nav aria-label="Group details" class="tabs">'+(demo?['Expenses','Balances','Members','Activity']:['Expenses','Chat','Payments','Balances','Members','Activity']).map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'active':'')+'" aria-current="'+(t===tab?'page':'false')+'">'+t+'</button>').join('')+'</nav>'+
+ '<div id="tab-content">'+(tab==='Expenses'?activityPanel(g):tab==='Activity'?historyPanel():tab==='Balances'?balancePanel(g,net):tab==='Payments'?paymentsPanel(g):tab==='Chat'?'<div id="group-chat" role="region" aria-label="Group chat">Opening group chat…</div>':membersPanel(g))+'</div>';
 }
 const memberName=(g,id)=>g.members.find(x=>x.id===id)?.name??'Member';
 function activityPanel(g){
@@ -200,7 +244,8 @@ function membersPanel(g){
 }
 const actionLabels={
  group_created:['created the group','group'],member_joined:['joined the group','group'],
- expense_added:['added an expense','receipt'],expense_edited:['edited an expense','edit'],expense_deleted:['deleted an expense','receipt'],
+ expense_added:['added an expense','receipt'],expense_edited:['edited an expense','edit'],expense_deleted:['deleted an expense','receipt'],expense_restored:['restored an expense','receipt'],
+ payment_requested:['created a payment request','exchange'],payment_sent:['marked a payment sent','exchange'],payment_rejected:['marked a payment not received','exchange'],payment_cancelled:['cancelled a payment request','exchange'],
  payment_recorded:['recorded a payment','exchange'],payment_edited:['edited a payment','edit'],payment_deleted:['deleted a payment','exchange']
 };
 const eventDate=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
@@ -209,7 +254,7 @@ function historyRows(){
  return '<ul class="entry-list history-list">'+feed.map(e=>{
   const [label,symbol]=actionLabels[e.action]??['updated the group','clock'];
   const actor=e.actor_id===who()?'You':e.actor_name??'Member',payment=e.action.startsWith('payment_');
-  const note=payment?(e.payer_name&&e.recipient_name?e.payer_name+' → '+e.recipient_name:''):e.title?(e.title+(e.payer_name?' · Paid by '+e.payer_name:'')):'';
+  const note=payment?[e.title&&e.title!=='Payment recorded'?e.title:null,e.payer_name&&e.recipient_name?e.payer_name+' → '+e.recipient_name:null].filter(Boolean).join(' · '):e.title?(e.title+(e.payer_name?' · Paid by '+e.payer_name:'')):'';
   return '<li class="entry history-entry"><span class="entry-symbol">'+icon(symbol)+'</span><span class="entry-info"><strong>'+h(actor)+' '+label+'</strong><small>'+h([workspaceActivity?e.group_name:null,note,eventDate.format(new Date(e.created_at))].filter(Boolean).join(' · '))+'</small></span>'+
    (e.amount!=null?'<span class="entry-amount"><strong>'+money(Number(e.amount),e.currency)+'</strong></span>':'')+'</li>';
  }).join('')+'</ul>';
@@ -235,6 +280,7 @@ function patchView({groupChanged,detailsChanged,historyChanged}){
   for(const id of ['#group-meta','#own-balance','#group-spending'])patch(id);
   if(tab==='Expenses'){patch('#activity-rows','data-entry');bindRows();}
   if(tab==='Balances'||tab==='Members'){patch('#tab-content','data-settle');if(tab==='Balances')bindSettlements();}
+  if(tab==='Chat')scheduleExtras();
  }
  if(!details&&!workspaceActivity&&groupChanged){patch('#overview-stats');patch('#overview-groups','data-group');bindGroupButtons($('.group-grid'));}
  if(historyChanged)patch('#history-rows');
@@ -250,15 +296,23 @@ function mobileNav(){
  '<button class="link dock-primary" id="mobile-add">'+icon('plus')+'<span>'+(details?'Add expense':'New group')+'</span></button></nav>';
 }
 function renderApp(){
+ unmountChat();
  root.innerHTML='<div class="app-shell">'+navRail()+'<div class="app-main"><div class="mobile-bar"><button class="icon-btn" id="mobile-menu" aria-label="Toggle groups" aria-expanded="false">'+icon('menu')+'</button><span class="brand">'+brand+'</span></div>'+
- (demo?'<div class="demo-banner"><strong>Demo mode</strong> Sample data stays in this tab. <button class="link" id="demo-exit">Exit demo '+icon('arrow',14)+'</button></div>':'')+(!demo?'<p class="connection-status" id="connection-status" role="status" hidden>Offline. Showing your last loaded data.</p>':'')+'<div class="workspace">'+workspaceHTML()+'</div>'+mobileNav()+'</div></div>';
- updateConnection();bindGroupButtons(root);
+ (demo?'<div class="demo-banner"><strong>Demo mode</strong> Sample data stays in this tab. <button class="link" id="demo-exit">Exit demo '+icon('arrow',14)+'</button></div>':'')+(!demo?'<p class="connection-status" id="connection-status" role="status" hidden>Offline. Showing your last loaded data.</p>':'')+'<div class="workspace"><div id="queued-expenses"></div><div id="undo-expense"></div>'+workspaceHTML()+'</div>'+mobileNav()+'</div></div>';
+ updateConnection();bindGroupButtons(root);updateQueue();updateUndo();
+ nav('#upi-profile',()=>void profileDialog());
+ if(tab==='Chat')mountChat();
+ if(tab==='Payments')void refreshPayments();
  nav('#mobile-overview',()=>setGroup(null));nav('#mobile-activity',openActivity);nav('#mobile-add',()=>details?entryDialog():groupDialog());
- for(const b of $$('[data-tab]'))b.onclick=()=>{tab=b.dataset.tab;feed=tab==='Activity'&&!demo?(feedSnapshots.get(groupId)??[]):[];renderApp();$('[data-tab="'+tab+'"]')?.focus();if(tab==='Activity'&&(navigator.onLine!==false||demo))void refresh({silent:true});};
+ for(const b of $$('[data-tab]'))b.onclick=()=>openGroupTab(b.dataset.tab);
  nav('#mobile-menu',()=>{const isOpen=$('.app-shell').classList.toggle('show-rail');$('#mobile-menu').setAttribute('aria-expanded',String(isOpen));});
  nav('#workspace-activity',openActivity);nav('#overview',()=>setGroup(null));nav('#back',()=>setGroup(null));nav('#rail-add',groupDialog);nav('#new-group',groupDialog);
- nav('#refresh',async()=>{await refresh();$('#refresh')?.focus();});nav('#join',()=>joinDialog());nav('#invite',inviteDialog);nav('#add-expense',()=>entryDialog());nav('#settle',()=>paymentDialog());nav('#export',exportCsv);
- const logout=async()=>{if(!demo&&supabase){const r=await supabase.auth.signOut();if(r.error){toast(r.error.message);return;}}landing();};
+ nav('#refresh',async()=>{await refresh({silent:tab==='Chat'||tab==='Payments'});if(tab==='Chat')void chatView?.refresh(details);if(tab==='Payments')void refreshPayments();$('#refresh')?.focus();});nav('#join',()=>joinDialog());nav('#invite',inviteDialog);nav('#add-expense',()=>entryDialog());nav('#settle',()=>paymentDialog());nav('#export',exportCsv);
+ const logout=async()=>{
+  const doSignout=async()=>{if(!demo&&supabase){expenseQueue.clear();const r=await supabase.auth.signOut();if(r.error)throw Error(r.error.message);}if(overlay.open)overlay.close();if(session||demo)landing();};
+  if(!demo&&expenseQueue.hasPending())pop('Sign out and discard unsynced expenses?','<p class="helper">These expenses are only on this device. Stay signed in and reconnect to sync them, or discard them now.</p>',doSignout,{submit:'Discard and sign out',close:'Stay signed in'});
+  else try{await doSignout();}catch(e){toast(msg(e));}
+ };
  nav('#signout',logout);nav('#demo-exit',logout);
  if(details&&tab==='Expenses'){
   $('#search').oninput=e=>{query=e.target.value;$('#activity-rows').innerHTML=activityRows(details);bindRows();};
@@ -289,12 +343,16 @@ function joinDialog(code=''){
 function inviteDialog(){
  if(demo){toast('Invite QR codes work in live groups, outside the demo.');return;}
  const id=details.id;
- pop('Invite people','<p class="helper">Create a QR code and link for this group. Anyone you share them with can join after signing in. The invite expires in seven days. Generating a new invite replaces the old one.</p>',
+ pop('Invite people','<p class="helper">Create a QR code and link for this group. Anyone you share them with can join after signing in. The invite expires in seven days. Generating a new invite replaces the old one.</p><button type="button" id="revoke-invite" class="button ghost">Revoke existing invite</button>',
  async ()=>{
   const code=await rpc('invite',{group_id:id});
   const url=new URL('/',location.origin);url.searchParams.set('join',code);
   showGroupInvite(url);
- },{submit:'Generate QR & link'});
+ },{submit:'Generate QR & link',onOpen:()=>nav('#revoke-invite',()=>{
+  pop('Revoke the group invite?','<p class="helper">Existing members keep access. The current link and QR stop working immediately.</p>',async()=>{
+   const revoked=await rpc('revoke_invite',{group_id:id});overlay.close();toast(revoked?'Invite revoked.':'No active invite to revoke.');
+  },{submit:'Revoke invite',close:'Back'});
+ })});
 }
 function showGroupInvite(url){
  const body='<div class="invite-qr-card"><canvas id="invite-qr" role="img" aria-label="QR code for this group invite" hidden></canvas><p id="qr-hint" class="helper">Preparing your QR code…</p></div>'+
@@ -326,12 +384,134 @@ function showGroupInvite(url){
   }).catch(()=>{if(hint.isConnected)hint.textContent='QR unavailable. You can still share the invite link.';});
  }});
 }
+const paymentStatus={
+ ready:'Ready to pay',sent:'Sent · awaiting confirmation',confirmed:'Confirmed by recipient',
+ rejected:'Not received',cancelled:'Cancelled'
+};
+function paymentsPanel(g){
+ if(demo)return '<p class="notice">UPI requests are available in real INR groups, not in the demo.</p>';
+ if(g.currency!=='INR')return '<p class="notice">UPI requests work in INR groups. You can still record payments manually.</p>';
+ return '<p class="helper">Open any expense you share and choose Pay your share. The group sees the status here; only the recipient can confirm the money arrived.</p><div id="payment-items" aria-live="polite"></div>';
+}
+let paymentLoad=0;
+async function refreshPayments(){
+ const g=details, slot=$('#payment-items');if(demo||!g||!slot)return;
+ const seq=++paymentLoad;
+ try{
+  const items=await rpc('group_payments',{group_id:g.id});
+  if(seq!==paymentLoad||!slot.isConnected)return;
+  const markup=items.length?items.map(p=>{
+   const f=p.payer_id===who(),r=p.recipient_id===who();
+   return '<article id="payment-'+h(p.id)+'" class="payment-card"><div><span class="payment-state">'+h(paymentStatus[p.status]??p.status)+'</span><h3>'+h(p.title)+'</h3><p class="helper">'+h(p.payer_name)+' → '+h(p.recipient_name)+'</p></div><strong>'+money(Number(p.amount),'INR')+'</strong>'+
+    '<div class="payment-controls">'+(p.status==='ready'&&(f||r)?'<button class="button ghost small" data-view-qr="'+h(p.id)+'">'+(p.upi_id?'View UPI QR':'Open request')+'</button>':'')+
+    (p.status==='ready'&&f?'<button class="button ghost small" data-payment-action="cancel" data-payment-id="'+h(p.id)+'">Cancel request</button>':'')+
+    (p.status==='sent'&&r?'<button class="button primary small" data-payment-action="confirm" data-payment-id="'+h(p.id)+'">Confirm received</button><button class="button ghost small" data-payment-action="reject" data-payment-id="'+h(p.id)+'">Not received</button>':'')+
+    '<button class="button ghost small" data-post-payment="'+h(p.id)+'">Post to group chat</button><button class="button ghost small" data-share-payment="'+h(p.id)+'">Share link</button></div></article>';
+  }).join(''):'<div class="empty"><h3>No linked payments yet</h3><p>Start one from an expense you owe a share of.</p></div>';
+  if(slot.dataset.rendered!==markup){
+   slot.innerHTML=markup;slot.dataset.rendered=markup;
+   for(const b of $$('[data-view-qr]',slot))b.onclick=()=>showPayment(items.find(p=>p.id===b.dataset.viewQr));
+   for(const b of $$('[data-payment-action]',slot))b.onclick=()=>paymentAction(g.id,b.dataset.paymentId,b.dataset.paymentAction);
+   for(const b of $$('[data-post-payment]',slot))b.onclick=()=>void postPayment(g.id,items.find(p=>p.id===b.dataset.postPayment),b);
+   for(const b of $$('[data-share-payment]',slot))b.onclick=()=>sharePayment(g.id,b.dataset.sharePayment);
+  }
+  if(sharedPayment&&sharedGroup===g.id){
+   const row=document.getElementById('payment-'+sharedPayment);if(row)row.scrollIntoView({block:'nearest'});else toast('That payment isn’t in this group’s recent list.');
+   sharedPayment=null;sharedGroup=null;
+   history.replaceState(null,'',location.pathname);
+  }
+ }catch(e){
+  if(seq===paymentLoad&&slot.isConnected&&!slot.dataset.rendered)slot.textContent=msg(e);
+ }
+}
+function qrBox(){
+ return '<div class="invite-qr-card"><canvas id="upi-qr" role="img" aria-label="UPI payment QR code" hidden></canvas><p id="upi-qr-hint" class="helper">Preparing QR…</p><button id="save-upi-qr" class="button ghost small" type="button" hidden>Save QR image</button></div>';
+}
+function drawUPI(uri,filename){
+ const canvas=$('#upi-qr',overlay),hint=$('#upi-qr-hint',overlay),save=$('#save-upi-qr',overlay);
+ if(!canvas)return;
+ save.onclick=()=>{const a=document.createElement('a');a.download=filename;a.href=canvas.toDataURL('image/png');a.click();};
+ void import('./invite-qr.js').then(({drawInviteQR})=>{
+  if(!overlay.open||!canvas.isConnected)return;
+  drawInviteQR(canvas,uri);canvas.hidden=save.hidden=false;hint.textContent='Scan in a UPI app. Verify the recipient and amount before paying.';
+ }).catch(()=>{if(hint.isConnected)hint.textContent='QR unavailable. Try opening the UPI app or copying the UPI ID.';});
+}
+async function profileDialog(){
+ try{
+  const {upi_id}=await rpc('upi_profile');
+  pop('Profile · UPI','<p class="helper">Save your own UPI ID to receive repayments. It is shown to someone paying you for a shared expense, not to the whole group.</p>'+
+   '<label>UPI ID<input name="upi" autocomplete="off" spellcheck="false" maxlength="193" value="'+h(upi_id)+'" placeholder="you@bank"></label>'+
+   '<p class="helper">Leave it blank and save to remove your UPI ID.</p>'+(upi_id?'<button class="button ghost" id="profile-qr" type="button">View my UPI QR</button>':''),
+   async f=>{const value=f.get('upi').trim();if(value)upiPaymentURI(value,name());await rpc('save_upi_profile',{upi_id:value||null});overlay.close();toast(value?'UPI ID saved.':'UPI ID removed.');},
+   {submit:'Save UPI ID',onOpen:()=>nav('#profile-qr',()=>{
+    const uri=upiPaymentURI(upi_id,name());
+    pop('My UPI QR','<p class="helper">'+h(upi_id)+'</p>'+qrBox()+'<p class="helper">This QR has no fixed amount and is not proof of a payment.</p>',null,
+     {close:'Done',onOpen:()=>drawUPI(uri,'evenly-upi-profile.png')});
+   })});
+ }catch(e){toast(msg(e));}
+}
+function canPayShare(entry,g){
+ return !!entry&&!demo&&g.currency==='INR'&&entry.kind==='expense'&&entry.payer!==who()&&Number(entry.shares?.[who()]??0)>0;
+}
+const payShareButton='<button id="pay-expense-share" type="button" class="button ghost">Pay your share via UPI</button>';
+async function startExpensePayment(g,e){
+ const button=$('#pay-expense-share',overlay);if(button)button.disabled=true;
+ try{
+  const p=await rpc('expense_payment',{group_id:g.id,entry_id:e.id});
+  if(p.status==='ready')showPayment(p);
+  else{overlay.close();openGroupTab('Payments');toast('This expense already has a '+(p.status==='confirmed'?'confirmed payment.':'payment request.'));}
+ }catch(e){const alert=$('.error',overlay);if(alert)alert.textContent=msg(e);else toast(msg(e));}
+ finally{if(button)button.disabled=false;}
+}
+function showPayment(p){
+ if(!p||p.status!=='ready')return;
+ const uri=p.upi_id?upiPaymentURI(p.upi_id,p.recipient_name,Number(p.amount)):null,myRequest=p.payer_id===who();
+ pop('UPI · '+p.title,'<p class="payment-total">'+money(Number(p.amount),'INR')+'</p><p class="helper">To '+h(p.recipient_name)+(p.upi_id?' · '+h(p.upi_id):'')+'</p>'+
+  (uri?qrBox():'<p class="notice">No current UPI QR is available for this request. Ask the recipient for their payment details.</p>')+
+  (myRequest?(uri?'<a class="button ghost" href="'+h(uri)+'">Open a UPI app</a>':'')+'<p class="helper">Mark as sent only after completing the transfer outside Evenly. Do not also record it as a manual repayment.</p>':'<p class="helper">A QR requests payment; it does not show that money was sent.</p>')+
+  '<div class="invite-share"><button id="post-upi-request" type="button" class="button ghost small">Post to group chat</button><button id="share-upi-request" type="button" class="button ghost small">Share link</button></div>',
+  myRequest?async()=>{await rpc('update_payment',{group_id:p.group_id,payment_id:p.id,action:'sent'});overlay.close();openGroupTab('Payments');scheduleSync();toast('Marked sent. Waiting for the recipient to confirm.');}:null,
+  {close:'Done',submit:'I sent this payment',onOpen:()=>{if(uri)drawUPI(uri,'evenly-upi-payment-request.png');nav('#share-upi-request',()=>sharePayment(p.group_id,p.id));nav('#post-upi-request',e=>void postPayment(p.group_id,p,e.currentTarget));}});
+}
+function paymentAction(group,id,action){
+ const conf=action==='confirm',rej=action==='reject';
+ pop(conf?'Confirm payment received?':rej?'Mark payment as not received?':'Cancel this request?',
+  '<p class="helper">'+(conf?'Check your UPI app or bank first. Confirming updates the group’s balances.':rej?'Only use this if you did not receive the transfer. It won’t change balances.':'This closes the request without changing balances.')+'</p>',
+  async()=>{await rpc('update_payment',{group_id:group,payment_id:id,action});overlay.close();void refreshPayments();scheduleSync();toast(conf?'Receipt confirmed. Group balances updated.':rej?'Marked as not received.':'Request cancelled.');},
+  {submit:conf?'Confirm received':rej?'Mark not received':'Cancel request',close:'Back'});
+}
+function paymentLink(group,id){
+ const url=new URL('/',location.origin);url.searchParams.set('group',group);url.searchParams.set('payment',id);return url;
+}
+async function postPayment(group,request,button){
+ if(!request)return;
+ button.disabled=true;
+ try{
+  // Do not put UPI handles, QR images or editable claims in the chat.
+  const url=paymentLink(group,request.id);
+  await rpc('chat_send',{group_id:group,message_id:crypto.randomUUID(),message_body:'Payment details: '+request.title+'\n'+url.href,file_id:null,expense_id:null});
+  toast('Payment link posted to group chat.');
+ }catch(e){toast(msg(e));}
+ finally{button.disabled=false;}
+}
+async function sharePayment(group,id){
+ const url=paymentLink(group,id);
+ try{
+  if(navigator.share){await navigator.share({title:'Evenly payment request or status',url:url.href});return;}
+  await navigator.clipboard.writeText(url.href);toast('Private payment link copied.');
+ }catch(e){
+  if(e.name==='AbortError')return;
+  pop('Share payment in your group','<p class="helper">This link only works for group members and never contains the UPI ID.</p><label>Private payment link<input readonly value="'+h(url.href)+'"></label>',null,{close:'Done'});
+ }
+}
+
 function entryDialog(entry){
  if(entry?.kind==='settlement')return paymentDialog(entry);
  const g=details, canEdit=!entry||entry.creator===who()||g.owner===who(), cur=g.currency;
+ const canPay=canPayShare(entry,g);
  if(!canEdit){
   pop(entry.title,'<p class="helper">'+h(memberName(g,entry.payer))+' paid '+money(Number(entry.amount),cur)+' on '+fmtDate(entry.entry_date)+'.</p>'+
-  (entry.note?'<p>'+h(entry.note)+'</p>':'')+'<h3>Split breakdown</h3>'+Object.entries(entry.shares).map(([id,n])=>'<div class="split-read"><span>'+h(memberName(g,id))+'</span><strong>'+money(Number(n),cur)+'</strong></div>').join(''),null,{close:'Done'});
+  (entry.note?'<p>'+h(entry.note)+'</p>':'')+'<h3>Split breakdown</h3>'+Object.entries(entry.shares).map(([id,n])=>'<div class="split-read"><span>'+h(memberName(g,id))+'</span><strong>'+money(Number(n),cur)+'</strong></div>').join('')+(canPay?payShareButton:''),null,{close:'Done',onOpen:()=>nav('#pay-expense-share',()=>void startExpensePayment(g,entry))});
   return;
  }
  const picked=new Set(entry?Object.keys(entry.shares):g.members.map(m=>m.id)), raw=Object.fromEntries(g.members.map(m=>[m.id,entry&&m.id in entry.shares?decimal(Number(entry.shares[m.id]),cur):'']));
@@ -341,7 +521,7 @@ function entryDialog(entry){
  '<div class="form-row"><label>Paid by<select name="payer">'+memberOpts(g.members,entry?.payer||who())+'</select></label><label>Category<select name="category">'+opts(categories,entry?.category||'Food')+'</select></label></div>'+
  '<fieldset><legend>Split between</legend><div class="split-head"><label>Method<select name="method">'+opts(['Equal','Exact','Percent','Shares'],entry?'Exact':'Equal')+'</select></label><button id="toggle-all" type="button" class="link">Unselect all</button></div><div id="split-rows">'+rows+'</div><p class="helper" id="split-summary" aria-live="polite"></p></fieldset>'+
  '<label><span>Note <small>(optional)</small></span><input name="note" maxlength="500" value="'+h(entry?.note)+'" placeholder="Anything worth remembering?"></label>'+
- (entry?'<button id="delete-entry" type="button" class="link destructive">Remove expense</button>':''),
+ (canPay?payShareButton:'')+(entry?'<button id="delete-entry" type="button" class="link destructive">Remove expense</button>':''),
  async(f)=>{
   const title=f.get('title').trim();if(!title)throw Error('Enter a description.');
   const amount=minor(f.get('amount'),cur), shares=split(amount,f.getAll('participant'),f.get('method'),draftValues(),cur);
@@ -363,7 +543,7 @@ function entryDialog(entry){
    }
    $('#toggle-all').onclick=()=>{const flag=!check().every(x=>x.checked);for(const c of check())c.checked=flag;update();};
    form.addEventListener('input',update);form.addEventListener('change',update);update();
-   nav('#delete-entry',()=>removePrompt(entry));
+   nav('#delete-entry',()=>removePrompt(entry));nav('#pay-expense-share',()=>void startExpensePayment(g,entry));
  }});
  function draftValues(){return Object.fromEntries($$('[data-person]',overlay).map(row=>[row.dataset.person,$('.part-value',row).value]));}
 }
@@ -392,15 +572,48 @@ async function saveEntry(g,old,e){
   if(old)g.entries=g.entries.map(it=>it.id===old.id?next:it);else g.entries.unshift(next);
   g.entries.sort((a,b)=>b.entry_date.localeCompare(a.entry_date));
   addSampleEvent(g,next,e.kind==='expense'?(old?'expense_edited':'expense_added'):(old?'payment_edited':'payment_recorded'));
- }else await rpc('save',{group_id:g.id,entry_id:old?.id||null,entry_kind:e.kind,entry_title:e.title,entry_note:e.note,entry_category:e.category,entry_amount:e.amount,entry_payer:e.payer,entry_shares:e.shares,entry_recipient:e.recipient,on_date:e.entry_date});
+ }else{
+  const args={group_id:g.id,entry_id:old?.id||null,entry_kind:e.kind,entry_title:e.title,entry_note:e.note,entry_category:e.category,entry_amount:e.amount,entry_payer:e.payer,entry_shares:e.shares,entry_recipient:e.recipient,on_date:e.entry_date};
+  if(!old&&e.kind==='expense'){
+   const result=await expenseQueue.save(args);
+   if(result.status==='pending'||result.status==='failed'){
+    overlay.close();updateQueue();toast(result.status==='pending'?'Queued on this device. It isn’t in group totals yet.':'Could not sync. Check Pending expenses.');return;
+   }
+  }else await rpc('save',args);
+ }
  overlay.close();tab='Expenses';query='';category='';await refresh();toast(e.kind==='expense'?'Expense saved.':'Payment recorded.');
 }
 function addSampleEvent(g,e,action){(g.events??=[]).unshift({actor_id:who(),action,title:e.title,amount:e.amount,payer_name:memberName(g,e.payer),recipient_name:e.recipient?memberName(g,e.recipient):null,created_at:new Date().toISOString()});}
 function removePrompt(e){
  const g=details;pop('Remove this '+(e.kind==='expense'?'expense':'payment')+'?','<p class="helper">Removing this entry recalculates all group balances.</p>',async()=>{
   if(demo){g.entries=g.entries.filter(x=>x.id!==e.id);addSampleEvent(g,e,e.kind==='expense'?'expense_deleted':'payment_deleted');}else await rpc('remove',{group_id:g.id,entry_id:e.id});
+  if(!demo&&e.kind==='expense')undoExpense={id:e.id,group:g.id,title:e.title,until:Date.now()+600000};
   overlay.close();await refresh();toast('Entry removed.');
  },{submit:'Remove'});
+}
+function updateUndo(){
+ const el=$('#undo-expense');
+ if(!el)return;
+ const item=undoExpense;
+ if(!item||item.group!==groupId||item.until<=Date.now()){el.innerHTML='';return;}
+ el.innerHTML='<div class="sync-card"><span>Removed '+h(item.title)+'.</span><button class="button ghost small" type="button" id="restore-last">Undo removal</button></div>';
+ nav('#restore-last',()=>{pop('Restore this expense?','<p class="helper">This puts the expense back and recalculates balances.</p>',async()=>{
+  await rpc('restore',{group_id:item.group,entry_id:item.id});undoExpense=null;overlay.close();await refresh();toast('Expense restored.');
+ },{submit:'Restore expense'});});
+}
+function updateQueue(){
+ const el=$('#queued-expenses');
+ if(!el)return;
+ const queue=demo?[]:expenseQueue.entries().filter(x=>!groupId||x.args?.group_id===groupId);
+ el.innerHTML=queue.length?'<details class="sync-queue" open><summary>Pending expenses · '+queue.length+'</summary><p class="helper">These aren’t in shared totals until synced.</p>'+queue.map(q=>
+   '<div class="sync-card"><div><strong>'+h(q.args?.entry_title)+'</strong><small>'+h(q.status==='failed'?(q.error||'Needs attention'):'Waiting to sync')+'</small></div>'+
+   '<div><button class="button ghost small" type="button" data-queue-retry="'+h(q.id)+'">Retry</button><button class="button ghost small" type="button" data-queue-remove="'+h(q.id)+'">Discard</button></div></div>').join('')+'</details>':'';
+ for(const b of $$('[data-queue-retry]',el))b.onclick=async()=>{try{await expenseQueue.retry(b.dataset.queueRetry);scheduleSync();}catch(e){toast(msg(e));}};
+ for(const b of $$('[data-queue-remove]',el))b.onclick=()=>{pop('Discard this unsynced expense?','<p class="helper">This removes the local draft. If it already reached Evenly, check your group before adding it again.</p>',async()=>{await expenseQueue.remove(b.dataset.queueRemove);overlay.close();updateQueue();},{submit:'Discard draft'});};
+}
+async function flushQueue(){
+ if(!session||demo||navigator.onLine===false)return;
+ try{if(await expenseQueue.sync())scheduleSync();}catch(e){updateQueue();}
 }
 function exportCsv(){
  const g=details;
@@ -422,12 +635,14 @@ async function init(){
  const {data,error}=await supabase.auth.getSession();
  if(error)toast(msg(error));
  if(data?.session){if(p.has('reset')){session=data.session;auth('reset');}else await enter(data.session);}
- else if(invite)auth();
+ else if(invite||sharedGroup)auth();
 }
-document.addEventListener('visibilitychange',scheduleSync);
+document.addEventListener('visibilitychange',()=>{scheduleSync();scheduleExtras();if(!document.hidden)void flushQueue();});
 window.addEventListener('offline',updateConnection);
-window.addEventListener('online',()=>{updateConnection();scheduleSync();});
+window.addEventListener('storage',e=>{if(!e.key||e.key.startsWith('evenly:expense-queue:'))updateQueue();});
+window.addEventListener('online',()=>{updateConnection();scheduleSync();scheduleExtras();void flushQueue();});
 setInterval(()=>{if(live?.needsCatchup())scheduleSync();},20000);
 // Heal a missed broadcast even if the tab still believes its socket is healthy.
-setInterval(scheduleSync,180000);
+setInterval(()=>{scheduleSync();scheduleExtras();},180000);
+setInterval(()=>{if(!document.hidden){if(details&&(tab==='Chat'||tab==='Payments')&&live?.needsCatchup())scheduleExtras();void flushQueue();}},20000);
 void init();
