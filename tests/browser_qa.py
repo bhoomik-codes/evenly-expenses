@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 out=Path('/tmp/evenly-tour')
 out.mkdir(exist_ok=True)
 with sync_playwright() as pw:
-  browser=pw.chromium.launch(executable_path='/tmp/chromium',args=['--no-sandbox','--no-zygote','--disable-dev-shm-usage'])
+  browser=pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"),args=['--no-sandbox','--no-zygote','--disable-dev-shm-usage'])
   screen=browser.new_context(viewport={'width':1184,'height':684}, reduced_motion='reduce', accept_downloads=True)
   page=screen.new_page()
   errs=[]

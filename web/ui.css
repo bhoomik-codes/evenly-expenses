@@ -127,3 +127,7 @@ a{color:inherit}
 @media(max-width:370px){.workspace{padding-inline:12px}.button{padding-inline:10px}.stats small{font-size:.65rem}.group-tile{gap:7px;padding-inline:9px}.group-tile>svg{display:none}.group-tile{grid-template-columns:auto minmax(0,1fr) auto}.split-row{gap:5px}.dialog-body{padding-inline:13px}}
 @media(prefers-reduced-motion:reduce){.button,.icon-btn,#toast{transition:none}}
 .brand img.mark,.load-screen img.mark{display:block;background:transparent;border-radius:0;object-fit:contain}
+
+.history-entry:hover{background:none}
+.history-list .entry-info small{line-height:1.35;overflow-wrap:anywhere}
+@media(max-width:370px){.tabs{gap:12px}.tabs button{font-size:.86rem}}

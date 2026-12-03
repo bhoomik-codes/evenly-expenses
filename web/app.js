@@ -1,6 +1,7 @@
 import './ui.css';
 import './landing.css';
 import {renderLanding} from './landing.js';
+import {liveGroups} from './live.js';
 import {supabase,rpc,sample} from './backend.js';
 import {balances, categories, csvCell, currencies, decimal, groupKinds, minor, money, scale, simplify, split} from './ledger.js';
 
@@ -15,6 +16,7 @@ const icons={
  download:'<path d="M12 3v12m-4-4 4 4 4-4M5 17v4h14v-4"/>',
  invite:'<path d="M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"/>',
  wallet:'<path d="M3 7h17v13H3zM3 7l14-4v4m3 5h-5v4h5"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
  menu:'<path d="M4 7h16M4 12h16M4 17h16"/>',
  trip:'<path d="m3 12 7 1 4 8 2-1-1-7 5-5c1-1 1-3 0-4s-3-1-4 0l-5 5-7-1z"/>',
  home:'<path d="m3 10 9-7 9 7M5 9v12h14V9m-9 12v-6h4v6"/>',
@@ -35,7 +37,9 @@ const brand='<img class="mark" src="/brand.svg" alt="" width="34" height="34"><s
 const groupIcon={Trip:'trip',Home:'home',Couple:'heart',Friends:'group',Other:'diamond'};
 const categoryIcon={Food:'food',Transport:'car',Stay:'home',Shopping:'bag',Bills:'receipt',Entertainment:'spark',Other:'diamond',Settlement:'exchange'};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-let session=null,demo=false,groupId=null,groups=[],details=null,demoGroups=sample(),registry=0,tab='Activity',query='',category='',timer;
+let session=null,demo=false,groupId=null,groups=[],details=null,demoGroups=sample(),registry=0,tab='Expenses',query='',category='',timer;
+let workspaceActivity=false,feed=[],syncTimer,syncRunning=false,syncDirty=false,foreground=0;
+const live=supabase?liveGroups(supabase,scheduleSync):null;
 let invite=new URL(location.href).searchParams.get('join');
 if(!uuid.test(invite??'')) invite=null;
 const who=()=>demo?'you':session?.user?.id;
@@ -86,32 +90,59 @@ function auth(mode='signin'){
    }
  },{submit:label,onOpen:()=>{nav('#auth-mode',()=>auth(create||recover?'signin':'signup'));nav('#forgot',()=>auth('recover'));}});
 }
-function landing(){demo=false;session=null;details=null;groupId=null;renderLanding(root,{onStart:mode=>auth(mode),onDemo:startDemo});}
-function startDemo(){scrollTo(0,0);demo=true;groupId='trip';details=null;demoGroups=sample();tab='Activity';query='';category='';void refresh();}
+function landing(){++registry;demo=false;session=null;details=null;groupId=null;groups=[];feed=[];workspaceActivity=false;void live?.watch([]);renderLanding(root,{onStart:mode=>auth(mode),onDemo:startDemo});}
+function startDemo(){scrollTo(0,0);demo=true;workspaceActivity=false;feed=[];void live?.watch([]);groupId='trip';details=null;demoGroups=sample();tab='Expenses';query='';category='';void refresh();}
 async function enter(next){
  const same=session?.user?.id===next?.user?.id&&!demo;
  session=next;if(!session)return;
  demo=false;
- if(!same){groupId=null;details=null;tab='Activity';query='';category='';}
+ if(!same){groupId=null;details=null;groups=[];feed=[];workspaceActivity=false;tab='Expenses';query='';category='';}
  if(invite){joinDialog(invite);return;}
  await refresh();
 }
-async function refresh(){
- const req=++registry;
+function watchGroups(){
+ if(!live||demo||!session)return;
+ const ids=groups.map(g=>g.id);
+ void live.watch(groupId?[groupId,...ids.filter(id=>id!==groupId)]:ids);
+}
+function scheduleSync(){
+ if(demo||!session||document.hidden)return;
+ syncDirty=true;
+ if(!syncRunning&&!syncTimer&&!foreground)syncTimer=setTimeout(async()=>{
+  syncTimer=null;if(foreground||document.hidden)return;
+  syncRunning=true;syncDirty=false;
+  try{await refresh({silent:true});}finally{syncRunning=false;if(syncDirty)scheduleSync();}
+ },90);
+}
+async function refresh({silent=false}={}){
+ const snapshot={groupId,tab,workspaceActivity,sessionId:who(),demo};
+ const wantFeed=workspaceActivity||(groupId&&tab==='Activity');
+ if(!silent)foreground++;
+ const req=silent?registry:++registry;
+ const valid=()=>req===registry&&snapshot.groupId===groupId&&snapshot.tab===tab
+  &&snapshot.workspaceActivity===workspaceActivity&&snapshot.sessionId===who()&&snapshot.demo===demo;
  try{
   if(!demo&&!session){landing();return;}
-  if(!details) root.innerHTML='<div class="load-screen" role="status"><img class="mark" src="/brand.svg" alt="" width="34" height="34"><p>Opening your groups…</p></div>';
-  const all=demo?demoGroups.map(g=>({...g,member_count:g.members.length,balance:balances(g.members,g.entries).you})):await rpc('list_groups');
-  if(req!==registry)return;
-  groups=all;
-  if(groupId&&!groups.some(g=>g.id===groupId))groupId=null;
-  const item=groupId?(demo?demoGroups.find(g=>g.id===groupId):await rpc('group',{group_id:groupId})):null;
-  if(req!==registry)return;details=item;renderApp();
- }catch(e){if(req!==registry)return;renderApp();toast(msg(e));}
+  if(!silent&&!details&&!$('.app-shell'))root.innerHTML='<div class="load-screen" role="status"><img class="mark" src="/brand.svg" alt="" width="34" height="34"><p>Opening your groups…</p></div>';
+  const [all,item,history]=demo
+   ?[demoGroups.map(g=>({...g,member_count:g.members.length,balance:balances(g.members,g.entries).you})),demoGroups.find(g=>g.id===groupId)??null,
+     wantFeed?demoGroups.filter(g=>!groupId||g.id===groupId).flatMap(g=>(g.events??[]).map(e=>({...e,group_id:g.id,group_name:g.name,currency:g.currency}))).sort((a,b)=>b.created_at.localeCompare(a.created_at)):null]
+   :await Promise.all([rpc('list_groups'),groupId?rpc('group',{group_id:groupId}):null,wantFeed?rpc('activity',groupId?{group_id:groupId}:{}):null]);
+  if(!valid())return;
+  const groupChanged=JSON.stringify(groups)!==JSON.stringify(all);
+  const detailsChanged=JSON.stringify(details)!==JSON.stringify(item);
+  const historyChanged=history!==null&&JSON.stringify(feed)!==JSON.stringify(history);
+  groups=all;details=item;if(history!==null)feed=history;
+  watchGroups();
+  if(!silent||!$('.app-shell'))renderApp();
+  else if(groupChanged||detailsChanged||historyChanged)patchView({groupChanged,detailsChanged,historyChanged});
+ }catch(e){if(!valid()||silent)return;renderApp();toast(msg(e));}
+ finally{if(!silent){foreground--;if(syncDirty)scheduleSync();}}
 }
-function setGroup(id){groupId=id;details=null;tab='Activity';query='';category='';void refresh();}
+function setGroup(id){groupId=id;details=null;workspaceActivity=false;tab='Expenses';query='';category='';feed=[];void refresh();}
+function openActivity(){groupId=null;details=null;workspaceActivity=true;feed=[];renderApp();void refresh();}
 function navRail(){return '<aside class="rail"><button id="overview" class="brand link" aria-label="Evenly overview">'+brand+'</button><div class="rail-title">WORKSPACE</div>'+
- '<button class="rail-item '+(!groupId?'active':'')+'" data-group="">'+icon('wallet')+' Overview</button><div class="rail-title rail-groups">YOUR GROUPS <button id="rail-add" class="icon-btn" aria-label="Create group">'+icon('plus',16)+'</button></div>'+
+ '<button class="rail-item '+(!groupId&&!workspaceActivity?'active':'')+'" data-group="">'+icon('wallet')+' Overview</button><button id="workspace-activity" class="rail-item '+(workspaceActivity?'active':'')+'">'+icon('clock')+' Activity</button><div class="rail-title rail-groups">YOUR GROUPS <button id="rail-add" class="icon-btn" aria-label="Create group">'+icon('plus',16)+'</button></div>'+
  groups.map(g=>'<button class="rail-item '+(g.id===groupId?'active':'')+'" data-group="'+h(g.id)+'"><span class="rail-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><span>'+h(g.name)+'</span></button>').join('')+
  '<div class="rail-foot"><span class="person-avatar">'+h(name().slice(0,1).toUpperCase())+'</span><div><strong>'+h(name())+'</strong><button class="link" id="signout">'+(demo?'Exit demo':'Sign out')+'</button></div></div></aside>';}
 function overview(){
@@ -119,17 +150,17 @@ function overview(){
  for(const g of groups){const s=summary[g.currency]??={plus:0,minus:0};if(g.balance>=0)s.plus+=Number(g.balance);else s.minus-=Number(g.balance);}
  const lines=(k)=>Object.entries(summary).map(([c,a])=>'<strong>'+money(a[k],c)+'</strong>').join('')||'<strong>—</strong>';
  return '<div class="workspace-head"><div><h1>Overview<span>.</span></h1><p>Every shared expense, in one place.</p></div><div class="actions"><button id="join" class="button ghost">'+icon('invite')+' Join group</button><button id="new-group" class="button primary">'+icon('plus')+' New group</button></div></div>'+
- '<div class="stats"><article><p>You are owed</p><div class="positive">'+lines('plus')+'</div></article><article><p>You owe</p><div class="negative">'+lines('minus')+'</div></article><article><p>Groups</p><div><strong>'+groups.length+'</strong></div></article></div>'+
- '<h2 class="section-title">Your groups</h2><div class="group-grid">'+(groups.length?groups.map(g=>'<button class="group-tile" data-group="'+h(g.id)+'"><span class="group-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><div><strong>'+h(g.name)+'</strong><small>'+h(g.kind)+' · '+g.member_count+' '+(g.member_count===1?'member':'members')+' · '+h(g.currency)+'</small></div><span class="tile-balance '+(g.balance>=0?'positive':'negative')+'">'+(g.balance?money(Math.abs(g.balance),g.currency):'Settled')+'<small>'+(g.balance>0?'you get back':g.balance<0?'you owe':'')+'</small></span>'+icon('arrow')+'</button>').join(''):'<div class="empty"><span class="group-symbol">'+icon("group")+'</span><h3>Make room for your first group.</h3><p>Create a group for a trip, a flat, or a night out. Share the invite link with the people you’re splitting with.</p></div>')+'</div>';
+ '<div class="stats" id="overview-stats"><article><p>You are owed</p><div class="positive">'+lines('plus')+'</div></article><article><p>You owe</p><div class="negative">'+lines('minus')+'</div></article><article><p>Groups</p><div><strong>'+groups.length+'</strong></div></article></div>'+
+ '<h2 class="section-title">Your groups</h2><div class="group-grid" id="overview-groups">'+(groups.length?groups.map(g=>'<button class="group-tile" data-group="'+h(g.id)+'"><span class="group-symbol">'+icon(groupIcon[g.kind]||'diamond')+'</span><div><strong>'+h(g.name)+'</strong><small>'+h(g.kind)+' · '+g.member_count+' '+(g.member_count===1?'member':'members')+' · '+h(g.currency)+'</small></div><span class="tile-balance '+(g.balance>=0?'positive':'negative')+'">'+(g.balance?money(Math.abs(g.balance),g.currency):'Settled')+'<small>'+(g.balance>0?'you get back':g.balance<0?'you owe':'')+'</small></span>'+icon('arrow')+'</button>').join(''):'<div class="empty"><span class="group-symbol">'+icon("group")+'</span><h3>Make room for your first group.</h3><p>Create a group for a trip, a flat, or a night out. Share the invite link with the people you’re splitting with.</p></div>')+'</div>';
 }
 function detail(){
  const g=details, net=balances(g.members,g.entries), own=net[who()]??0, total=g.entries.filter(e=>e.kind==='expense').reduce((a,e)=>a+Number(e.amount),0);
  const refreshBtn='<button id="refresh" class="button ghost" aria-label="Refresh group">'+icon('reload')+'</button>';
  const inviteBtn=g.owner===who()?'<button id="invite" class="button ghost">'+icon('invite')+' Invite</button>':'';
- return '<button class="link back-link" id="back">'+icon('back',15)+' All groups</button><div class="workspace-head group-head"><div><h1>'+h(g.name)+'<span>.</span></h1><p>'+h(g.kind)+' / '+h(g.currency)+' / '+g.members.length+' '+(g.members.length===1?'member':'members')+' <span aria-hidden="true">·</span> '+g.entries.filter(e=>e.kind==='expense').length+' '+(g.entries.filter(e=>e.kind==='expense').length===1?'expense':'expenses')+'</p></div><div class="actions">'+refreshBtn+inviteBtn+'<button id="add-expense" class="button primary">'+icon('plus')+' Add expense</button></div></div>'+
- '<div class="stats"><article class="balance-card"><p>Your balance</p><div class="'+(own<0?'negative':'positive')+'"><strong>'+money(Math.abs(own),g.currency)+'</strong></div><small>'+(own===0?'All settled':own>0?'You are owed':'You owe')+'</small></article><article><p>Group spending</p><div><strong>'+money(total,g.currency)+'</strong></div><small>Payments excluded</small></article><article class="shortcuts"><p>Quick actions</p><button class="link" id="settle">'+icon('wallet')+' Record payment</button><button class="link" id="export">'+icon('download')+' Export CSV</button></article></div>'+
- '<nav aria-label="Group details" class="tabs">'+['Activity','Balances','Members'].map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'active':'')+'" aria-current="'+(t===tab?'page':'false')+'">'+t+'</button>').join('')+'</nav>'+
- '<div id="tab-content">'+(tab==='Activity'?activityPanel(g):tab==='Balances'?balancePanel(g,net):membersPanel(g))+'</div>';
+ return '<button class="link back-link" id="back">'+icon('back',15)+' All groups</button><div class="workspace-head group-head"><div><h1>'+h(g.name)+'<span>.</span></h1><p id="group-meta">'+h(g.kind)+' / '+h(g.currency)+' / '+g.members.length+' '+(g.members.length===1?'member':'members')+' <span aria-hidden="true">·</span> '+g.entries.filter(e=>e.kind==='expense').length+' '+(g.entries.filter(e=>e.kind==='expense').length===1?'expense':'expenses')+'</p></div><div class="actions">'+refreshBtn+inviteBtn+'<button id="add-expense" class="button primary">'+icon('plus')+' Add expense</button></div></div>'+
+ '<div class="stats"><article class="balance-card" id="own-balance"><p>Your balance</p><div class="'+(own<0?'negative':'positive')+'"><strong>'+money(Math.abs(own),g.currency)+'</strong></div><small>'+(own===0?'All settled':own>0?'You are owed':'You owe')+'</small></article><article id="group-spending"><p>Group spending</p><div><strong>'+money(total,g.currency)+'</strong></div><small>Payments excluded</small></article><article class="shortcuts"><p>Quick actions</p><button class="link" id="settle">'+icon('wallet')+' Record payment</button><button class="link" id="export">'+icon('download')+' Export CSV</button></article></div>'+
+ '<nav aria-label="Group details" class="tabs">'+['Expenses','Balances','Members','Activity'].map(t=>'<button data-tab="'+t+'" class="'+(t===tab?'active':'')+'" aria-current="'+(t===tab?'page':'false')+'">'+t+'</button>').join('')+'</nav>'+
+ '<div id="tab-content">'+(tab==='Expenses'?activityPanel(g):tab==='Activity'?historyPanel():tab==='Balances'?balancePanel(g,net):membersPanel(g))+'</div>';
 }
 const memberName=(g,id)=>g.members.find(x=>x.id===id)?.name??'Member';
 function activityPanel(g){
@@ -152,31 +183,69 @@ function balancePanel(g,net){
 function membersPanel(g){
  return '<div class="member-box"><p class="helper">Only group members can view this ledger.</p>'+g.members.map((m,i)=>'<div class="member-line"><span class="person-avatar tone-'+i%4+'">'+h(m.name[0].toUpperCase())+'</span><strong>'+h(m.name)+(m.id===who()?' <small>(you)</small>':'')+'</strong><span>'+ (m.id===g.owner?'Owner':'Member')+'</span></div>').join('')+'</div>';
 }
+const actionLabels={
+ group_created:['created the group','group'],member_joined:['joined the group','group'],
+ expense_added:['added an expense','receipt'],expense_edited:['edited an expense','edit'],expense_deleted:['deleted an expense','receipt'],
+ payment_recorded:['recorded a payment','exchange'],payment_edited:['edited a payment','edit'],payment_deleted:['deleted a payment','exchange']
+};
+const eventDate=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+function historyRows(){
+ if(!feed.length)return '<div class="empty"><span class="group-symbol">'+icon('clock')+'</span><h3>No activity yet</h3><p>New expenses, payments and group changes will appear here.</p></div>';
+ return '<ul class="entry-list history-list">'+feed.map(e=>{
+  const [label,symbol]=actionLabels[e.action]??['updated the group','clock'];
+  const actor=e.actor_id===who()?'You':e.actor_name??'Member',payment=e.action.startsWith('payment_');
+  const note=payment?(e.payer_name&&e.recipient_name?e.payer_name+' → '+e.recipient_name:''):e.title?(e.title+(e.payer_name?' · Paid by '+e.payer_name:'')):'';
+  return '<li class="entry history-entry"><span class="entry-symbol">'+icon(symbol)+'</span><span class="entry-info"><strong>'+h(actor)+' '+label+'</strong><small>'+h([workspaceActivity?e.group_name:null,note,eventDate.format(new Date(e.created_at))].filter(Boolean).join(' · '))+'</small></span>'+
+   (e.amount!=null?'<span class="entry-amount"><strong>'+money(Number(e.amount),e.currency)+'</strong></span>':'')+'</li>';
+ }).join('')+'</ul>';
+}
+function historyPanel(){return '<p class="helper">Recent changes in '+(workspaceActivity?'your groups':'this group')+'.</p><div id="history-rows">'+historyRows()+'</div>';}
+function workspaceHTML(){return details?detail():workspaceActivity?'<div class="workspace-head"><div><h1>Activity<span>.</span></h1><p>What’s changed across your shared groups.</p></div></div>'+historyPanel():overview();}
+function bindGroupButtons(scope){for(const b of $$('[data-group]',scope))b.onclick=()=>setGroup(b.dataset.group||null);}
+function bindSettlements(){
+ const s=simplify(balances(details.members,details.entries));
+ for(const b of $$('[data-settle]'))b.onclick=()=>paymentDialog(null,s[Number(b.dataset.settle)]);
+}
+function patchView({groupChanged,detailsChanged,historyChanged}){
+ const template=document.createElement('template');template.innerHTML=workspaceHTML();
+ const active=document.activeElement;
+ const patch=(selector,focusAttr)=>{
+  const current=$(selector),next=$(selector,template.content);
+  if(!current||!next||current.innerHTML===next.innerHTML)return;
+  const key=focusAttr&&current.contains(active)?active.getAttribute(focusAttr):null;
+  current.innerHTML=next.innerHTML;
+  if(key!==null)[...current.querySelectorAll('['+focusAttr+']')].find(el=>el.getAttribute(focusAttr)===key)?.focus({preventScroll:true});
+ };
+ if(details&&detailsChanged){
+  for(const id of ['#group-meta','#own-balance','#group-spending'])patch(id);
+  if(tab==='Expenses'){patch('#activity-rows','data-entry');bindRows();}
+  if(tab==='Balances'||tab==='Members'){patch('#tab-content','data-settle');if(tab==='Balances')bindSettlements();}
+ }
+ if(!details&&!workspaceActivity&&groupChanged){patch('#overview-stats');patch('#overview-groups','data-group');bindGroupButtons($('.group-grid'));}
+ if(historyChanged)patch('#history-rows');
+}
 function bindRows(){for(const el of $$('[data-entry]'))el.onclick=()=>entryDialog(details.entries.find(e=>e.id===el.dataset.entry));}
 function renderApp(){
  root.innerHTML='<div class="app-shell">'+navRail()+'<div class="app-main"><div class="mobile-bar"><button class="icon-btn" id="mobile-menu" aria-label="Toggle groups" aria-expanded="false">'+icon('menu')+'</button><span class="brand">'+brand+'</span></div>'+
- (demo?'<div class="demo-banner"><strong>Demo mode</strong> Sample data stays in this tab. <button class="link" id="demo-exit">Exit demo '+icon('arrow',14)+'</button></div>':'')+'<div class="workspace">'+(details?detail():overview())+'</div></div></div>';
- for(const b of $$('[data-group]'))b.onclick=()=>setGroup(b.dataset.group||null);
- for(const b of $$('[data-tab]'))b.onclick=()=>{tab=b.dataset.tab;renderApp();$('[data-tab="'+tab+'"]')?.focus();};
+ (demo?'<div class="demo-banner"><strong>Demo mode</strong> Sample data stays in this tab. <button class="link" id="demo-exit">Exit demo '+icon('arrow',14)+'</button></div>':'')+'<div class="workspace">'+workspaceHTML()+'</div></div></div>';
+ bindGroupButtons(root);
+ for(const b of $$('[data-tab]'))b.onclick=()=>{tab=b.dataset.tab;feed=[];renderApp();$('[data-tab="'+tab+'"]')?.focus();if(tab==='Activity')void refresh();};
  nav('#mobile-menu',()=>{const isOpen=$('.app-shell').classList.toggle('show-rail');$('#mobile-menu').setAttribute('aria-expanded',String(isOpen));});
- nav('#overview',()=>setGroup(null));nav('#back',()=>setGroup(null));nav('#rail-add',groupDialog);nav('#new-group',groupDialog);
+ nav('#workspace-activity',openActivity);nav('#overview',()=>setGroup(null));nav('#back',()=>setGroup(null));nav('#rail-add',groupDialog);nav('#new-group',groupDialog);
  nav('#refresh',async()=>{await refresh();$('#refresh')?.focus();});nav('#join',()=>joinDialog());nav('#invite',inviteDialog);nav('#add-expense',()=>entryDialog());nav('#settle',()=>paymentDialog());nav('#export',exportCsv);
  const logout=async()=>{if(!demo&&supabase){const r=await supabase.auth.signOut();if(r.error){toast(r.error.message);return;}}landing();};
  nav('#signout',logout);nav('#demo-exit',logout);
- if(details&&tab==='Activity'){
+ if(details&&tab==='Expenses'){
   $('#search').oninput=e=>{query=e.target.value;$('#activity-rows').innerHTML=activityRows(details);bindRows();};
   $('#filter').onchange=e=>{category=e.target.value;$('#activity-rows').innerHTML=activityRows(details);bindRows();};bindRows();
  }
- if(details&&tab==='Balances'){
-  const s=simplify(balances(details.members,details.entries));
-  for(const b of $$('[data-settle]'))b.onclick=()=>paymentDialog(null,s[Number(b.dataset.settle)]);
- }
+ if(details&&tab==='Balances')bindSettlements();
 }
 function groupDialog(){
  pop('New group','<p class="helper">Set the currency once for this group. Amounts won’t be converted between currencies.</p><label>Group name<input name="title" maxlength="80" required placeholder="e.g. Goa weekend"></label><div class="form-row"><label>Type<select name="type">'+opts(groupKinds,'Trip')+'</select></label><label>Currency<select name="currency">'+opts(currencies,'INR')+'</select></label></div>',
  async f=>{
   const n=f.get('title').trim();if(!n)throw Error('Enter a group name.');
-  let id;if(demo){id=crypto.randomUUID();demoGroups.unshift({id,name:n,kind:f.get('type'),currency:f.get('currency'),owner:who(),members:[{id:who(),name:name()}],entries:[]});}
+  let id;if(demo){id=crypto.randomUUID();demoGroups.unshift({id,name:n,kind:f.get('type'),currency:f.get('currency'),owner:who(),members:[{id:who(),name:name()}],entries:[],events:[{actor_id:who(),action:'group_created',created_at:new Date().toISOString()}]});}
   else id=await rpc('create_group',{group_name:n,group_kind:f.get('type'),group_currency:f.get('currency'),display_name:name()});
   overlay.close();setGroup(id);toast('Group created.');
  },{submit:'Create group'});
@@ -268,12 +337,14 @@ async function saveEntry(g,old,e){
   const next={...e,id:old?.id||crypto.randomUUID(),creator:old?.creator||who()};
   if(old)g.entries=g.entries.map(it=>it.id===old.id?next:it);else g.entries.unshift(next);
   g.entries.sort((a,b)=>b.entry_date.localeCompare(a.entry_date));
+  addSampleEvent(g,next,e.kind==='expense'?(old?'expense_edited':'expense_added'):(old?'payment_edited':'payment_recorded'));
  }else await rpc('save',{group_id:g.id,entry_id:old?.id||null,entry_kind:e.kind,entry_title:e.title,entry_note:e.note,entry_category:e.category,entry_amount:e.amount,entry_payer:e.payer,entry_shares:e.shares,entry_recipient:e.recipient,on_date:e.entry_date});
- overlay.close();tab='Activity';query='';category='';await refresh();toast(e.kind==='expense'?'Expense saved.':'Payment recorded.');
+ overlay.close();tab='Expenses';query='';category='';await refresh();toast(e.kind==='expense'?'Expense saved.':'Payment recorded.');
 }
+function addSampleEvent(g,e,action){(g.events??=[]).unshift({actor_id:who(),action,title:e.title,amount:e.amount,payer_name:memberName(g,e.payer),recipient_name:e.recipient?memberName(g,e.recipient):null,created_at:new Date().toISOString()});}
 function removePrompt(e){
  const g=details;pop('Remove this '+(e.kind==='expense'?'expense':'payment')+'?','<p class="helper">Removing this entry recalculates all group balances.</p>',async()=>{
-  if(demo)g.entries=g.entries.filter(x=>x.id!==e.id);else await rpc('remove',{group_id:g.id,entry_id:e.id});
+  if(demo){g.entries=g.entries.filter(x=>x.id!==e.id);addSampleEvent(g,e,e.kind==='expense'?'expense_deleted':'payment_deleted');}else await rpc('remove',{group_id:g.id,entry_id:e.id});
   overlay.close();await refresh();toast('Entry removed.');
  },{submit:'Remove'});
 }
@@ -298,5 +369,9 @@ async function init(){
  if(data?.session){if(p.has('reset')){session=data.session;auth('reset');}else await enter(data.session);}
  else if(invite)auth();
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session&&!demo&&!overlay.open)void refresh();});
+document.addEventListener('visibilitychange',scheduleSync);
+window.addEventListener('online',scheduleSync);
+setInterval(()=>{if(live?.needsCatchup())scheduleSync();},12000);
+// Heal a missed broadcast even if the tab still believes its socket is healthy.
+setInterval(scheduleSync,60000);
 void init();
